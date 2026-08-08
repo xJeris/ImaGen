@@ -3034,6 +3034,7 @@ async function loadSelectedProfile() {
     const negEl = $(fields.neg);
     if (posEl) posEl.value = data.positive || '';
     if (negEl) negEl.value = data.negative || '';
+    if (window.refreshAllTokenCounts) window.refreshAllTokenCounts();
     showMessage('success', `Profile "${name}" loaded.`);
   } catch (e) {
     showMessage('error', e.message);

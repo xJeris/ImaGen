@@ -221,6 +221,9 @@ class IllustriousGenerator:
 
     def interrupt(self):
         self._interrupt = True
+        for p in (self.pipe, self.img2img_pipe, self.inpaint_pipe):
+            if p is not None:
+                p._interrupt = True
 
     @property
     def was_interrupted(self):

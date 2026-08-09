@@ -61,42 +61,10 @@ SUPPORTED_BASE_MODELS = [
 CONTENT_FILTERS = ["SFW Only", "NSFW Only", "Show All"]
 
 
-def search_models(query="", model_type="All", sort="Most Downloaded", limit=20,
-                  base_model="All", content_filter="Show All", cursor=None):
-    """Search CivitAI models using cursor-based pagination.
-
-    Args:
-        query: Search text (model name, keyword, etc.)
-        model_type: "All", "Checkpoint", "LORA", or "TextualInversion"
-        sort: "Most Downloaded", "Highest Rated", or "Newest"
-        limit: Results per page (max 100)
-        base_model: "All" or a specific base model name (e.g. "SDXL 1.0", "Wan")
-        content_filter: "SFW Only", "NSFW Only", or "Show All"
-        cursor: Pagination cursor from previous response (None for first page)
-
-    Returns:
-        (results_list, next_cursor) tuple. next_cursor is None if no more pages.
-    """
-    params = {"limit": limit, "sort": sort}
-    if query:
-        params["query"] = query
-    if cursor:
-        params["cursor"] = cursor
-    if model_type and model_type != "All":
-        params["types"] = model_type
-    if base_model and base_model != "All":
-        params["baseModels"] = base_model
-    if content_filter == "SFW Only":
-        params["nsfw"] = "false"
-    elif content_filter == "NSFW Only":
-        params["nsfw"] = "true"
-
-    resp = requests.get(f"{CIVITAI_API}/models", params=params, timeout=15)
-    resp.raise_for_status()
-    data = resp.json()
-
+def _parse_items(items):
+    """Parse raw CivitAI API items into result dicts."""
     results = []
-    for item in data.get("items", []):
+    for item in items:
         versions = item.get("modelVersions", [])
         first_version = versions[0] if versions else {}
         images = first_version.get("images", [])
@@ -160,9 +128,72 @@ def search_models(query="", model_type="All", sort="Most Downloaded", limit=20,
             "recommended_settings": rec_settings,
             "civitai_url": f"https://civitai.com/models/{item['id']}",
         })
+    return results
 
-    metadata = data.get("metadata", {})
-    next_cursor = metadata.get("nextCursor")
+
+def search_models(query="", model_type="All", sort="Most Downloaded", limit=20,
+                  base_model="All", content_filter="Show All", cursor=None):
+    """Search CivitAI models using cursor-based pagination.
+
+    CivitAI's API sometimes returns fewer items than requested (server-side
+    filtering of removed/gated models) while still providing a next cursor.
+    This function makes follow-up requests to fill the page up to ``limit``.
+
+    Args:
+        query: Search text (model name, keyword, etc.)
+        model_type: "All", "Checkpoint", "LORA", or "TextualInversion"
+        sort: "Most Downloaded", "Highest Rated", or "Newest"
+        limit: Results per page (max 100)
+        base_model: "All" or a specific base model name (e.g. "SDXL 1.0", "Wan")
+        content_filter: "SFW Only", "NSFW Only", or "Show All"
+        cursor: Pagination cursor from previous response (None for first page)
+
+    Returns:
+        (results_list, next_cursor) tuple. next_cursor is None if no more pages.
+    """
+    base_params = {"sort": sort}
+    if query:
+        base_params["query"] = query
+    if model_type and model_type != "All":
+        base_params["types"] = model_type
+    if base_model and base_model != "All":
+        base_params["baseModels"] = base_model
+    if content_filter == "SFW Only":
+        base_params["nsfw"] = "false"
+    elif content_filter == "NSFW Only":
+        base_params["nsfw"] = "true"
+
+    results = []
+    next_cursor = cursor
+    # Allow up to 3 follow-up fetches to fill the page if the API returns short
+    max_fetches = 4
+
+    for _ in range(max_fetches):
+        remaining = limit - len(results)
+        if remaining <= 0:
+            break
+
+        params = {**base_params, "limit": remaining}
+        if next_cursor:
+            params["cursor"] = next_cursor
+
+        resp = requests.get(f"{CIVITAI_API}/models", params=params, timeout=15)
+        resp.raise_for_status()
+        data = resp.json()
+
+        results.extend(_parse_items(data.get("items", [])))
+
+        metadata = data.get("metadata", {})
+        next_cursor = metadata.get("nextCursor")
+
+        # Stop if no more pages or we already have enough
+        if not next_cursor or len(results) >= limit:
+            break
+
+    # Trim to exact limit in case we slightly overshot
+    if len(results) > limit:
+        results = results[:limit]
+
     return results, next_cursor
 
 

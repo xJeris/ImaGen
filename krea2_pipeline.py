@@ -567,6 +567,8 @@ class Krea2Generator:
 
     def interrupt(self):
         self._interrupt = True
+        if self.pipe is not None:
+            self.pipe._interrupt = True
 
     @property
     def was_interrupted(self):

@@ -160,6 +160,9 @@ _last_anim_path: str | None = None
 _lora_trainer: training.LoRATrainer | None = None
 _training_in_progress: bool = False
 
+# Model loading flag — prevents generation while a model is loading/unloading
+_model_loading: bool = False
+
 # WebSocket connections for progress
 ws_connections: list[WebSocket] = []
 
@@ -693,6 +696,20 @@ async def api_models():
     return {"models": _list_models(), "active": getattr(get_generator(), "_model_name", None)}
 
 
+@app.get("/api/models-for-arch")
+async def api_models_for_arch(arch: str):
+    """List available models for a specific architecture without switching."""
+    if arch not in config.ARCH_MODEL_DIRS:
+        return JSONResponse({"error": f"Unknown architecture: {arch}"}, status_code=400)
+    model_dir = config.ARCH_MODEL_DIRS[arch]
+    models = []
+    if model_dir.exists():
+        for p in sorted(model_dir.iterdir()):
+            if p.suffix.lower() in (".safetensors", ".ckpt") or (p.is_dir() and (p / "model_index.json").exists()):
+                models.append(p.name)
+    return {"models": models}
+
+
 @app.post("/api/model")
 async def api_load_model(body: dict):
     global _pending_download_model, video_generator, cogvideox_generator, animatediff_generator
@@ -720,6 +737,8 @@ async def api_load_model(body: dict):
 
     _pending_download_model = None
 
+    global _model_loading
+    _model_loading = True
     try:
         # Unload video generators to free VRAM
         if video_generator is not None:
@@ -744,6 +763,8 @@ async def api_load_model(body: dict):
         }
     except Exception as e:
         return JSONResponse({"error": f"Failed to load {model_name}: {e}"}, status_code=500)
+    finally:
+        _model_loading = False
 
 
 # ── LoRA management ──────────────────────────────────────────────────────────
@@ -799,6 +820,9 @@ async def api_schedulers():
 
 @app.post("/api/generate")
 async def api_generate(body: dict):
+    if _model_loading:
+        return JSONResponse({"error": "Model is still loading. Please wait."}, status_code=409)
+
     global _last_t2i_image, _last_t2i_images, _last_t2i_params
 
     gen = get_generator()
@@ -990,6 +1014,9 @@ async def api_img2img(
     lora2_weight: float = Form(1.0),
     upscaler: str = Form("None"),
 ):
+    if _model_loading:
+        return JSONResponse({"error": "Model is still loading. Please wait."}, status_code=409)
+
     global _last_i2i_image, _last_i2i_params
 
     gen = get_generator()
@@ -1104,6 +1131,9 @@ async def api_inpaint(
     lora2_name: str = Form("None"),
     lora2_weight: float = Form(1.0),
 ):
+    if _model_loading:
+        return JSONResponse({"error": "Model is still loading. Please wait."}, status_code=409)
+
     global _last_i2i_image, _last_i2i_params
 
     gen = get_generator()
@@ -1458,6 +1488,9 @@ async def api_controlnet_generate(
     lora2_name: str = Form("None"),
     lora2_weight: float = Form(1.0),
 ):
+    if _model_loading:
+        return JSONResponse({"error": "Model is still loading. Please wait."}, status_code=409)
+
     global _last_cn_image, _last_cn_params
 
     if _active_arch not in config.CONTROLNET_ARCHITECTURES:
@@ -1651,6 +1684,8 @@ async def api_load_video_model(body: dict):
     if model_name == getattr(vg, "_model_name", None):
         return {"status": f"Already loaded: {model_name}", "model": model_name}
 
+    global _model_loading
+    _model_loading = True
     try:
         # Unload image and other video generators to free VRAM
         old_gen = generators.get(_active_arch)
@@ -1676,6 +1711,8 @@ async def api_load_video_model(body: dict):
         }
     except Exception as e:
         return JSONResponse({"error": f"Failed to load {model_name}: {e}"}, status_code=500)
+    finally:
+        _model_loading = False
 
 
 @app.get("/api/video/loras")
@@ -1721,6 +1758,9 @@ async def api_video_vram_estimate(duration: float = 2, fps: int = 24):
 
 @app.post("/api/video/generate")
 async def api_video_generate(body: dict):
+    if _model_loading:
+        return JSONResponse({"error": "Model is still loading. Please wait."}, status_code=409)
+
     global _last_video_path
 
     vg = _get_active_video_generator()
@@ -1921,6 +1961,9 @@ async def api_video_img2vid(
     lora2_name: str = Form("None"),
     lora2_weight: float = Form(1.0),
 ):
+    if _model_loading:
+        return JSONResponse({"error": "Model is still loading. Please wait."}, status_code=409)
+
     global _last_i2v_path
 
     # Read source image
@@ -2132,6 +2175,9 @@ async def api_animate_generate(
     lora2_name: str = Form("None"),
     lora2_weight: float = Form(1.0),
 ):
+    if _model_loading:
+        return JSONResponse({"error": "Model is still loading. Please wait."}, status_code=409)
+
     global _last_anim_path
 
     ag = _get_animatediff_generator()

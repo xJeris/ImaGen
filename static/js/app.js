@@ -37,6 +37,7 @@ const state = {
   // ControlNet state
   cnGenerating: false,
   cnSourceFile: null,     // File object for ControlNet source
+  modelBusy: false,       // True while switching architecture or loading model
 };
 
 // ── Initialization ──────────────────────────────────────────
@@ -111,6 +112,8 @@ document.addEventListener('DOMContentLoaded', async () => {
       populateSelect('#inp-arch-select', i2iArchs);
       const cnArchs = archs.filter(a => a !== 'Krea 2');
       populateSelect('#cn-arch-select', cnArchs);
+      const trainArchs = archs.filter(a => a === 'SDXL / SD 1.5');
+      populateSelect('#train-arch-select', trainArchs);
       if (status.architecture) {
         $('#arch-select').value = status.architecture;
         if (i2iArchs.includes(status.architecture)) {
@@ -119,6 +122,9 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
         if (cnArchs.includes(status.architecture)) {
           $('#cn-arch-select').value = status.architecture;
+        }
+        if (trainArchs.includes(status.architecture)) {
+          $('#train-arch-select').value = status.architecture;
         }
       }
     }
@@ -150,6 +156,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   const archSelect = $('#arch-select');
   if (archSelect) {
     archSelect.addEventListener('change', async () => {
+      setModelBusy(true);
       try {
         showMessage('info', `Switching to ${archSelect.value}...`);
         const result = await API.switchArchitecture(archSelect.value);
@@ -174,6 +181,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         loadCNModelList();
       } catch (e) {
         showMessage('error', e.message);
+      } finally {
+        setModelBusy(false);
       }
     });
   }
@@ -183,6 +192,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     const el = $(sel);
     if (el) {
       el.addEventListener('change', async () => {
+        setModelBusy(true);
         try {
           showMessage('info', `Switching to ${el.value}...`);
           const result = await API.switchArchitecture(el.value);
@@ -206,6 +216,8 @@ document.addEventListener('DOMContentLoaded', async () => {
           loadCNModelList();
         } catch (e) {
           showMessage('error', e.message);
+        } finally {
+          setModelBusy(false);
         }
       });
     }
@@ -237,6 +249,58 @@ document.addEventListener('DOMContentLoaded', async () => {
       }
     });
   });
+
+  // Wire training model dropdown (independent from global model sync)
+  const trainModelSelect = $('#train-model-select');
+  if (trainModelSelect) {
+    // Populate with SDXL models on init
+    try {
+      const sdxlModels = await API.getModelsForArch('SDXL / SD 1.5');
+      populateSelect('#train-model-select', sdxlModels.models, '(none)');
+      // If SDXL is active and a model is loaded, reflect it
+      if (status.architecture === 'SDXL / SD 1.5' && status.model) {
+        trainModelSelect.value = status.model;
+      }
+    } catch (e) { /* ignore — list will be empty */ }
+
+    trainModelSelect.addEventListener('change', async () => {
+      const name = trainModelSelect.value;
+      if (!name || name === '(none)') return;
+      setModelBusy(true);
+      try {
+        // Always ensure SDXL architecture is active (server-side is the authority)
+        showMessage('info', 'Switching to SDXL / SD 1.5 (unloading current model)...');
+        const archResult = await API.switchArchitecture('SDXL / SD 1.5');
+        syncArchDropdowns('SDXL / SD 1.5');
+        populateSelectAll('.model-select-sync', archResult.models, '(none)');
+        populateSelectAll('.lora1-select-sync', archResult.loras);
+        populateSelectAll('.lora2-select-sync', archResult.loras);
+        populateSelectAll('.vae-select-sync', archResult.vaes);
+        if (archResult.schedulers) populateSelectAll('.sampler-select-sync', archResult.schedulers);
+        if (archResult.defaults) applyDefaults(archResult.defaults);
+        if (archResult.guide) updatePromptGuide(archResult.guide);
+
+        showMessage('info', `Loading ${name}...`);
+        const result = await API.loadModel(name);
+        if (result.status === 'confirm_download') {
+          showMessage('warning', `Download required: ${result.message}. Select the model again to confirm.`);
+          return;
+        }
+        if (result.loras) {
+          populateSelectAll('.lora1-select-sync', result.loras);
+          populateSelectAll('.lora2-select-sync', result.loras);
+        }
+        if (result.vaes) populateSelectAll('.vae-select-sync', result.vaes);
+        $$('.model-select-sync').forEach(s => s.value = name);
+        showMessage('success', result.status);
+        setStatusBar(result.status);
+      } catch (e) {
+        showMessage('error', e.message);
+      } finally {
+        setModelBusy(false);
+      }
+    });
+  }
 
   // Wire VAE change (any VAE dropdown)
   $$('.vae-select-sync').forEach(vaeSelect => {
@@ -420,6 +484,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   const videoArchSelect = $('#video-arch-select');
   if (videoArchSelect) {
     videoArchSelect.addEventListener('change', async () => {
+      setModelBusy(true);
       try {
         showMessage('info', `Switching video arch to ${videoArchSelect.value}...`);
         const result = await API.switchVideoArchitecture(videoArchSelect.value);
@@ -431,6 +496,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         try { const s = await API.getStatus(); updateVRAM(s.vram); } catch (_) {}
       } catch (e) {
         showMessage('error', e.message);
+      } finally {
+        setModelBusy(false);
       }
     });
   }
@@ -994,6 +1061,22 @@ function setSeedDisplay(seed) {
   if (seedSpan) {
     seedSpan.textContent = `Seed: ${seed}`;
   }
+}
+
+// ── Model busy lock ─────────────────────────────────────────
+// Disables all generate/train buttons while switching architecture or loading a model.
+
+const _allGenButtons = [
+  '#btn-generate', '#btn-generate-i2i', '#btn-generate-inpaint', '#btn-generate-controlnet',
+  '#btn-generate-video', '#btn-generate-i2v', '#btn-animate', '#btn-train',
+];
+
+function setModelBusy(busy) {
+  state.modelBusy = busy;
+  _allGenButtons.forEach(sel => {
+    const btn = $(sel);
+    if (btn) btn.disabled = busy;
+  });
 }
 
 // ── Dropdown population ─────────────────────────────────────
@@ -1777,6 +1860,7 @@ function handleWSMessage(data) {
   switch (data.type) {
     case 'progress':
       showMessage('info', data.message, false);
+      setStatusBar(data.message);
       break;
     case 'status':
       showMessage('info', data.message);

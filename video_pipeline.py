@@ -328,6 +328,8 @@ class VideoGenerator:
     def interrupt(self):
         """Signal the pipeline to stop after the current step."""
         self._interrupt = True
+        if self.pipe is not None:
+            self.pipe._interrupt = True
 
     @property
     def was_interrupted(self):
@@ -547,6 +549,9 @@ class WanI2VGenerator:
                 local_files_only=True,
             )
 
+        if progress_callback:
+            progress_callback("Configuring pipeline...")
+
         self.pipe.enable_model_cpu_offload()
 
         if hasattr(self.pipe.vae, "enable_slicing"):
@@ -616,6 +621,8 @@ class WanI2VGenerator:
 
     def interrupt(self):
         self._interrupt = True
+        if self.pipe is not None:
+            self.pipe._interrupt = True
 
     @property
     def was_interrupted(self):

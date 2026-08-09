@@ -220,6 +220,8 @@ class CogVideoXGenerator:
     def interrupt(self):
         """Signal the pipeline to stop after the current step."""
         self._interrupt = True
+        if self.pipe is not None:
+            self.pipe._interrupt = True
 
     @property
     def was_interrupted(self):

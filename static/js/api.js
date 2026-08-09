@@ -153,6 +153,10 @@ const API = {
     return this.get('/api/models');
   },
 
+  getModelsForArch(arch) {
+    return this.get(`/api/models-for-arch?arch=${encodeURIComponent(arch)}`);
+  },
+
   loadModel(model) {
     return this.post('/api/model', { model });
   },

@@ -1344,6 +1344,18 @@
     <!-- === LORA TRAINING SIDEBAR === -->
     <div id="sidebar-training" class="panel-hidden">
       <div class="sidebar-section">
+        <div class="section-label">Model</div>
+        <div class="form-group">
+          <label class="form-label">Architecture</label>
+          <select class="form-select" id="train-arch-select"></select>
+        </div>
+        <div class="form-group">
+          <label class="form-label">Checkpoint</label>
+          <select class="form-select" id="train-model-select"></select>
+        </div>
+      </div>
+
+      <div class="sidebar-section">
         <div class="section-label">Training Config</div>
         <div class="form-group">
           <label class="form-label">Image Folder</label>
@@ -1384,6 +1396,44 @@
               <input type="range" id="train-rank" min="1" max="32" value="4">
               <span class="slider-value">4</span>
             </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Getting Started Guide -->
+      <div class="sidebar-section">
+        <div class="accordion-header open">
+          <span class="label">Getting Started</span>
+          <span class="arrow">&#9660;</span>
+        </div>
+        <div class="accordion-body open">
+          <div class="prompt-guide">
+            <b>1. Prepare your images</b><br>
+            Collect 10&#8211;50 images of your subject. Use high-quality,
+            varied angles/poses. Crop or resize to square if possible.<br><br>
+
+            <b>2. Write captions</b><br>
+            For each image (e.g. <code>01.png</code>), create a matching
+            <code>01.txt</code> file in the same folder with a short description.
+            Include a unique trigger word like <code>ohwx</code> in every caption
+            so the LoRA activates only when you use it.<br>
+            If no <code>.txt</code> file exists, the filename is used as the caption.<br><br>
+
+            <b>3. Load a base model</b><br>
+            Select <b>SDXL / SD 1.5</b> architecture above and load a
+            checkpoint &mdash; training fine-tunes the currently loaded model.<br><br>
+
+            <b>4. Configure &amp; train</b><br>
+            Set the <b>Image Folder</b> path and an <b>Output Name</b>, then
+            click <b>Start Training</b>. Suggested starting points:<br>
+            &bull; <b>Steps:</b> 500&#8211;1500 (more images &rarr; more steps)<br>
+            &bull; <b>Learning Rate:</b> 1e-4 (default)<br>
+            &bull; <b>Rank:</b> 4&#8211;8 (higher = more capacity, more VRAM)<br><br>
+
+            <b>5. Use your LoRA</b><br>
+            Once training finishes, your LoRA appears in the LoRA dropdown
+            on the Image Generator tab. Select it and use your trigger word
+            in the prompt.
           </div>
         </div>
       </div>

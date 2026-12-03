@@ -60,12 +60,22 @@ def _decode_latents_chunked(video_generator, latents, vae_batch_frames=8,
 
 
 def _decode_wan_chunked(video_generator, latents, vae, vae_batch_frames,
-                        progress_callback):
+                        progress_callback, vae_overlap_frames=2):
     """Chunked VAE decode for WAN 2.1 models.
 
     WAN's VAE is a 3D convolution-based decoder. Latent shape is
     [batch, channels, temporal_frames, height, width] where temporal
     is compressed 4x (so 8 latent frames = ~32 video frames).
+
+    Because the VAE's temporal convolutions are context-dependent, decoding
+    each chunk from a cold start (no preceding latent frames) resets that
+    context at every chunk boundary — this produces a visible brightness/
+    color flash at the cut point, exactly at the boundary between chunks.
+    To avoid this, every chunk after the first is decoded with a few extra
+    "warm-up" latent frames borrowed from the end of the previous chunk
+    (`vae_overlap_frames`), and the corresponding extra output frames are
+    trimmed off before the batch is appended — so the returned frame count
+    is unaffected, but each chunk's decode has real temporal context.
     """
     # Denormalize latents using WAN VAE config
     latents = latents.to(vae.dtype)
@@ -93,13 +103,19 @@ def _decode_wan_chunked(video_generator, latents, vae, vae_batch_frames,
         start = batch_idx * vae_batch_frames
         end = min(start + vae_batch_frames, num_latent_frames)
 
+        # Borrow overlap latent frames from before `start` as warm-up
+        # context. The first chunk has nothing to borrow from, so it
+        # decodes exactly as before (no overlap, no trim).
+        overlap = min(vae_overlap_frames, start)
+        decode_start = start - overlap
+
         if progress_callback:
             progress_callback(
                 f"Decoding VAE batch {batch_idx + 1}/{num_batches} "
                 f"(latent frames {start}-{end - 1})"
             )
 
-        latent_slice = latents[:, :, start:end, :, :]
+        latent_slice = latents[:, :, decode_start:end, :, :]
 
         with torch.inference_mode():
             video_slice = vae.decode(latent_slice, return_dict=False)[0]
@@ -110,6 +126,14 @@ def _decode_wan_chunked(video_generator, latents, vae, vae_batch_frames,
         )
         if frames_batch and isinstance(frames_batch[0], list):
             frames_batch = frames_batch[0]
+
+        if overlap:
+            # Each latent frame expands to a fixed number of video frames
+            # (4x temporal upsampling); drop the video frames corresponding
+            # to the borrowed overlap latents, keeping only [start:end].
+            frames_per_latent = len(frames_batch) / (end - decode_start)
+            drop = round(overlap * frames_per_latent)
+            frames_batch = frames_batch[drop:]
 
         all_frames.extend(frames_batch)
 
@@ -201,6 +225,18 @@ def _is_wan_flf2v_generator(video_generator):
     return type(video_generator).__name__ == "WanFLF2VGenerator"
 
 
+def _is_wan_moe_generator(video_generator):
+    """Check if this is a WanMoEGenerator.
+
+    Used in generate_video_chunked() to pass the `resolution` kwarg — unlike
+    the base VideoGenerator (480p-only), WanMoEGenerator.generate_latents()
+    accepts a `resolution` parameter ("480p"/"720p"). Both still fall through
+    the same generic `else` branch in _decode_latents_chunked() since VAE
+    decode logic doesn't depend on resolution.
+    """
+    return type(video_generator).__name__ == "WanMoEGenerator"
+
+
 def _decode_cogvideox_chunked(video_generator, latents, vae, vae_batch_frames,
                                progress_callback):
     """VAE decode for CogVideoX models.
@@ -239,6 +275,8 @@ def generate_video_chunked(
     controlnet_conditioning_scale=1.0,
     # WAN FLF2V-specific parameter (last frame conditioning image)
     last_image=None,
+    # WAN MoE-specific parameter ("480p" or "720p" — ignored by other generators)
+    resolution="480p",
     # VAE decode batch size (temporal frames per batch)
     vae_batch_frames=8,
 ):
@@ -261,6 +299,7 @@ def generate_video_chunked(
     is_cogvideox = _is_cogvideox_generator(video_generator)
     is_wan_i2v = _is_wan_i2v_generator(video_generator)
     is_wan_flf2v = _is_wan_flf2v_generator(video_generator)
+    is_wan_moe = _is_wan_moe_generator(video_generator)
 
     # ================================================================
     # CogVideoX: single-pass pipeline (diffusion + VAE decode together)
@@ -351,6 +390,17 @@ def generate_video_chunked(
                 guidance_scale=guidance_scale,
                 seed=seed,
                 scheduler_name=scheduler_name,
+            )
+        elif is_wan_moe:
+            latents = video_generator.generate_latents(
+                positive_prompt=positive_prompt,
+                negative_prompt=negative_prompt,
+                num_frames=num_frames_total,
+                num_inference_steps=num_inference_steps,
+                guidance_scale=guidance_scale,
+                seed=seed,
+                scheduler_name=scheduler_name,
+                resolution=resolution,
             )
         else:
             latents = video_generator.generate_latents(

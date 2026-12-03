@@ -52,32 +52,42 @@ def estimate_video_vram_gb(num_frames: int, width: int = 832, height: int = 480,
     activations.  During VAE decode, the full-resolution frame tensor is the
     bottleneck.
 
-    The estimates below are empirical baselines measured on an RTX 4090 with
-    a linear per-frame overhead added.  They are *approximations* — actual
-    usage can vary with scheduler, guidance scale, and CUDA allocator
-    fragmentation.
+    The estimates below are empirical baselines measured on an RTX 4090 at
+    832x480 with a linear per-frame overhead added, then scaled by pixel
+    area for other resolutions (e.g. 720p for WAN MoE). They are
+    *approximations* — actual usage can vary with scheduler, guidance
+    scale, and CUDA allocator fragmentation.
     """
+    # Scale factor relative to the 832x480 baseline these constants were
+    # measured at. Latent tensor size and VAE decode activations both scale
+    # roughly linearly with pixel count (spatial compression ratio is
+    # fixed), so this directly multiplies the per-frame terms below.
+    # 1280x720 → ratio ≈ 2.5x the pixels of 832x480.
+    baseline_pixels = 832 * 480
+    res_scale = (width * height) / baseline_pixels
+
     # --- Diffusion pass (transformer) ---
     # Base VRAM: model weights + text encoder + scheduler state on GPU.
     #   1.3B bf16 ≈ 5.0 GB,  14B 4-bit + CPU offload ≈ 7.0 GB
     # Per-frame overhead: latent tensor scales with temporal frames (4x compressed)
     #   at 832x480 in bf16: each video frame ≈ 0.02 GB in latent space plus
-    #   transformer activation overhead.
+    #   transformer activation overhead. Scaled by res_scale for other resolutions.
     if is_lite:
         base_gb = 5.0
-        per_frame_gb = 0.025
+        per_frame_gb = 0.025 * res_scale
     else:
         base_gb = 7.0
-        per_frame_gb = 0.02
+        per_frame_gb = 0.02 * res_scale
 
     diffusion_gb = base_gb + num_frames * per_frame_gb
 
     # --- VAE decode pass ---
     # With chunked decode (8 latent frames per batch) + VAE slicing,
     # peak VRAM is bounded by a single batch, not total frame count.
-    # Base ~2.0 GB for VAE weights + one decode batch.
+    # Base ~2.0 GB for VAE weights + one decode batch, scaled by resolution
+    # since the decoded frame tensor is the dominant cost here.
     # Per-frame scaling is minimal since we decode in fixed-size chunks.
-    vae_decode_gb = 2.0 + num_frames * 0.015
+    vae_decode_gb = 2.0 * max(res_scale, 1.0) + num_frames * 0.015 * res_scale
 
     # For 1.3B everything is on GPU so diffusion + VAE overlap a bit;
     # peak ≈ max(diffusion, model_base + vae_decode).

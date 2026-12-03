@@ -268,8 +268,8 @@ const API = {
     return this.get('/api/video/loras');
   },
 
-  getVideoVramEstimate(duration, fps) {
-    return this.get(`/api/video/vram-estimate?duration=${duration}&fps=${fps}`);
+  getVideoVramEstimate(duration, fps, resolution = '480p') {
+    return this.get(`/api/video/vram-estimate?duration=${duration}&fps=${fps}&resolution=${resolution}`);
   },
 
   generateVideo(params) {

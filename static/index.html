@@ -944,12 +944,23 @@
           <label class="form-label">Architecture</label>
           <select class="form-select" id="video-arch-select">
             <option>WAN</option>
+            <option>WAN MoE</option>
             <option>CogVideoX</option>
           </select>
         </div>
         <div class="form-group">
           <label class="form-label">Checkpoint</label>
           <select class="form-select" id="video-model-select"></select>
+        </div>
+        <div class="form-group" id="moe-resolution-group" style="display:none;">
+          <label class="form-label">Resolution</label>
+          <select class="form-select" id="moe-resolution-select">
+            <option value="480p">480p (832x480)</option>
+            <option value="720p">720p (1280x720)</option>
+          </select>
+          <div id="moe-resolution-warning" style="display:none; font-size:11px; color:#fde047; margin-top:4px;">
+            720p needs significantly more VRAM than 480p — may not fit on GPUs below ~24GB, and is tight even on 24GB with both MoE experts loaded.
+          </div>
         </div>
       </div>
 
@@ -1015,6 +1026,9 @@
       <div class="sidebar-section" style="margin-top:auto">
         <div style="font-size:11px; color:var(--text-muted); margin-bottom:8px; text-align:center;" id="video-vram-est">
           Est. VRAM: --
+        </div>
+        <div id="video-offload-hint" style="display:none; font-size:11px; color:var(--text-muted); margin-bottom:8px; text-align:center; font-style:italic;">
+          This model uses CPU offload — VRAM usage stays low until you click Generate, then rises during the run.
         </div>
         <button class="btn-generate" id="btn-generate-video">Generate Video</button>
         <button class="btn-secondary" id="btn-stop-video" style="display:none; width:100%; margin-top:6px; border-color:var(--danger); color:#fca5a5">Stop</button>

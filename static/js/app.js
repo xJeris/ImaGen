@@ -503,8 +503,21 @@ document.addEventListener('DOMContentLoaded', async () => {
       } finally {
         setModelBusy(false);
       }
+      updateMoeResolutionDisplay();
+      updateVideoVramEstimate();
     });
   }
+
+  // Wire WAN MoE resolution selector (480p/720p) — only meaningful when
+  // "WAN MoE" is the active video architecture.
+  const moeResolutionSelect = $('#moe-resolution-select');
+  if (moeResolutionSelect) {
+    moeResolutionSelect.addEventListener('change', () => {
+      updateMoeResolutionWarning();
+      updateVideoVramEstimate();
+    });
+  }
+  updateMoeResolutionDisplay();
 
   // Wire video model change
   const videoModelSelect = $('#video-model-select');
@@ -517,6 +530,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         const result = await API.loadVideoModel(name);
         showMessage('success', result.status);
         updateVideoVramEstimate();
+        updateVideoOffloadHint();
         try { const s = await API.getStatus(); updateVRAM(s.vram); } catch (_) {}
       } catch (e) {
         showMessage('error', e.message);
@@ -2380,11 +2394,53 @@ function applyVideoDefaults(defaults) {
   }
 }
 
+// Resolution is only a meaningful choice for WAN MoE — other video
+// architectures stay fixed at their own hardcoded resolution. Returns
+// "480p" for any arch other than WAN MoE (default/safe), or the selected
+// value when WAN MoE is active.
+function getMoeResolution() {
+  const videoArchSel = $('#video-arch-select');
+  if (!videoArchSel || videoArchSel.value !== 'WAN MoE') return '480p';
+  return $('#moe-resolution-select')?.value || '480p';
+}
+
+function updateMoeResolutionDisplay() {
+  const videoArchSel = $('#video-arch-select');
+  const group = $('#moe-resolution-group');
+  const isMoe = videoArchSel && videoArchSel.value === 'WAN MoE';
+  if (group) group.style.display = isMoe ? 'block' : 'none';
+  updateMoeResolutionWarning();
+  updateVideoOffloadHint();
+}
+
+// WAN MoE (and the dense 14B WAN checkpoint) use enable_model_cpu_offload(),
+// which keeps weights on CPU between calls and only moves them to GPU
+// during an actual generate() call. This means the global VRAM display can
+// show a low/idle reading right after a model finishes loading, which can
+// look like loading silently failed even though it succeeded correctly —
+// clarify that here rather than changing the (accurate) VRAM number itself.
+function updateVideoOffloadHint() {
+  const hint = $('#video-offload-hint');
+  if (!hint) return;
+  const videoArchSel = $('#video-arch-select');
+  const modelSel = $('#video-model-select');
+  const isMoe = videoArchSel && videoArchSel.value === 'WAN MoE';
+  const is14b = modelSel && modelSel.value && !modelSel.value.includes('1.3B');
+  hint.style.display = (isMoe || is14b) ? 'block' : 'none';
+}
+
+function updateMoeResolutionWarning() {
+  const warning = $('#moe-resolution-warning');
+  if (!warning) return;
+  warning.style.display = (getMoeResolution() === '720p') ? 'block' : 'none';
+}
+
 async function updateVideoVramEstimate() {
   try {
     const duration = parseFloat($('#video-duration')?.value || 2);
     const fps = parseInt($('#video-fps')?.value || 24);
-    const data = await API.getVideoVramEstimate(duration, fps);
+    const resolution = getMoeResolution();
+    const data = await API.getVideoVramEstimate(duration, fps, resolution);
     const el = $('#video-vram-est');
     if (el) el.textContent = data.estimate;
   } catch (e) {
@@ -2405,6 +2461,7 @@ async function runVideoGeneration() {
     guidance_scale: parseFloat($('#video-cfg')?.value || 9.0),
     seed: parseInt($('#video-seed')?.value || -1),
     scheduler: $('#video-scheduler')?.value || 'UniPC',
+    resolution: getMoeResolution(),
   };
 
   state.videoGenerating = true;

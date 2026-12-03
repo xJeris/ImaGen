@@ -125,21 +125,38 @@ COGVIDEOX_DIR = MODEL_CACHE_DIR / "cogvideox"
 COGVIDEOX_LORA_DIR = LORA_DIR / "cogvideox"
 WAN_I2V_DIR = MODEL_CACHE_DIR / "wan_i2v"
 WAN_FLF2V_DIR = MODEL_CACHE_DIR / "wan_flf2v"
+WAN_MOE_DIR = MODEL_CACHE_DIR / "wan_moe"
 
-VIDEO_ARCHITECTURES = ["WAN", "CogVideoX"]
+VIDEO_ARCHITECTURES = ["WAN", "WAN MoE", "CogVideoX"]
 
 VIDEO_ARCH_MODEL_DIRS = {
     "WAN": MODEL_CACHE_DIR / "wan",
+    "WAN MoE": WAN_MOE_DIR,
     "CogVideoX": COGVIDEOX_DIR,
 }
 
 VIDEO_ARCH_LORA_DIRS = {
     "WAN": LORA_DIR / "wan",
+    # WAN MoE LoRA compatibility is checked against the shared WAN LoRA
+    # directory — see WanMoEGenerator._check_lora_compatible() for why MoE
+    # doesn't get its own LoRA directory.
+    "WAN MoE": LORA_DIR / "wan",
     "CogVideoX": COGVIDEOX_LORA_DIR,
 }
 
 VIDEO_ARCH_DEFAULTS = {
     "WAN": {
+        "steps": 25,
+        "guidance_scale": 9.0,
+        "fps": 24,
+        "width": 832,
+        "height": 480,
+        "scheduler": "UniPC",
+        "schedulers": ["UniPC", "Euler", "DPM++ 2M"],
+    },
+    "WAN MoE": {
+        # Wan2.2-T2V-A14B is MoE (dual expert) but still a 14B-class model —
+        # same step/guidance defaults as the dense WAN 14B checkpoint.
         "steps": 25,
         "guidance_scale": 9.0,
         "fps": 24,
@@ -162,5 +179,5 @@ VIDEO_ARCH_DEFAULTS = {
 # Auto-create architecture subdirectories
 for _d in (list(ARCH_MODEL_DIRS.values()) + list(ARCH_LORA_DIRS.values())
            + list(VIDEO_ARCH_MODEL_DIRS.values()) + list(VIDEO_ARCH_LORA_DIRS.values())
-           + [VAE_DIR, PROFILES_DIR, WAN_I2V_DIR, WAN_FLF2V_DIR, CONTROLNET_DIR]):
+           + [VAE_DIR, PROFILES_DIR, WAN_I2V_DIR, WAN_FLF2V_DIR, WAN_MOE_DIR, CONTROLNET_DIR]):
     _d.mkdir(parents=True, exist_ok=True)

@@ -141,6 +141,7 @@ _pending_download_model: str | None = None
 video_generator = None
 cogvideox_generator = None
 animatediff_generator = None
+wan_moe_generator = None
 _active_video_arch: str = "WAN"
 
 upscaler_instance = Upscaler()
@@ -401,10 +402,21 @@ def _get_animatediff_generator():
     return animatediff_generator
 
 
+def _get_wan_moe_generator():
+    """Lazy-load WanMoEGenerator on first use."""
+    global wan_moe_generator
+    if wan_moe_generator is None:
+        from wan_moe_pipeline import WanMoEGenerator
+        wan_moe_generator = WanMoEGenerator()
+    return wan_moe_generator
+
+
 def _get_active_video_generator():
     """Return the video generator for the currently active video architecture."""
     if _active_video_arch == "CogVideoX":
         return _get_cogvideox_generator()
+    if _active_video_arch == "WAN MoE":
+        return _get_wan_moe_generator()
     return _get_video_generator()
 
 
@@ -438,16 +450,26 @@ def _round_video_frames(raw_frames: int) -> int:
         return 4 * k + 1
 
 
-def _estimate_video_vram_gb(num_frames: int, is_lite: bool = True) -> float:
-    """Estimate peak VRAM usage in GB for a WAN video generation."""
+def _estimate_video_vram_gb(num_frames: int, is_lite: bool = True, width: int = 832, height: int = 480) -> float:
+    """Estimate peak VRAM usage in GB for a WAN video generation.
+
+    Mirrors video_pipeline.estimate_video_vram_gb() — kept as a separate
+    local copy (same pattern as the rest of this function's call sites,
+    which don't import the video_pipeline module-level estimator either).
+    width/height default to the app's usual 832x480 target; callers must
+    pass the actual resolution (e.g. 1280x720 for WAN MoE 720p) or this
+    will silently under-estimate VRAM for higher resolutions.
+    """
+    baseline_pixels = 832 * 480
+    res_scale = (width * height) / baseline_pixels
     if is_lite:
         base_gb = 5.0
-        per_frame_gb = 0.025
+        per_frame_gb = 0.025 * res_scale
     else:
         base_gb = 7.0
-        per_frame_gb = 0.02
+        per_frame_gb = 0.02 * res_scale
     diffusion_gb = base_gb + num_frames * per_frame_gb
-    vae_decode_gb = 2.0 + num_frames * 0.015
+    vae_decode_gb = 2.0 * max(res_scale, 1.0) + num_frames * 0.015 * res_scale
     if is_lite:
         peak_gb = max(diffusion_gb, base_gb + vae_decode_gb)
     else:
@@ -595,6 +617,15 @@ async def api_token_count(body: dict):
                 counts.append({"encoder": "T5", "count": count, "limit": 226})
             else:
                 counts.append({"encoder": "T5", "count": _estimate_tokens(clean), "limit": 226, "estimated": True})
+        elif _active_video_arch == "WAN MoE":
+            # Same UMT5 text encoder / 512-token limit as base WAN.
+            vg = wan_moe_generator
+            if vg and vg.pipe is not None:
+                toks = vg.pipe.tokenizer(clean, return_tensors="pt")
+                count = max(0, toks.input_ids.shape[1] - 1)
+                counts.append({"encoder": "T5", "count": count, "limit": 512})
+            else:
+                counts.append({"encoder": "T5", "count": _estimate_tokens(clean), "limit": 512, "estimated": True})
         # AnimateDiff uses CLIP (SD 1.5 base)
         else:
             ag = animatediff_generator
@@ -641,7 +672,7 @@ async def api_architectures():
 
 @app.post("/api/architecture")
 async def api_switch_architecture(body: dict):
-    global _active_arch, video_generator, cogvideox_generator, animatediff_generator
+    global _active_arch, video_generator, cogvideox_generator, animatediff_generator, wan_moe_generator
 
     arch_name = body.get("architecture")
     if arch_name not in config.ARCHITECTURES:
@@ -666,6 +697,8 @@ async def api_switch_architecture(body: dict):
         old_gen.unload_model()
     if video_generator is not None:
         video_generator.unload_model()
+    if wan_moe_generator is not None:
+        wan_moe_generator.unload_model()
     if cogvideox_generator is not None:
         cogvideox_generator.unload_model()
     if animatediff_generator is not None:
@@ -712,7 +745,7 @@ async def api_models_for_arch(arch: str):
 
 @app.post("/api/model")
 async def api_load_model(body: dict):
-    global _pending_download_model, video_generator, cogvideox_generator, animatediff_generator
+    global _pending_download_model, video_generator, cogvideox_generator, animatediff_generator, wan_moe_generator
 
     model_name = body.get("model")
     if not model_name:
@@ -743,6 +776,8 @@ async def api_load_model(body: dict):
         # Unload video generators to free VRAM
         if video_generator is not None:
             video_generator.unload_model()
+        if wan_moe_generator is not None:
+            wan_moe_generator.unload_model()
         if cogvideox_generator is not None:
             cogvideox_generator.unload_model()
         if animatediff_generator is not None:
@@ -1647,6 +1682,8 @@ async def api_switch_video_architecture(body: dict):
         # Unload current video model to free VRAM
         if _active_video_arch == "WAN" and video_generator is not None:
             video_generator.unload_model()
+        elif _active_video_arch == "WAN MoE" and wan_moe_generator is not None:
+            wan_moe_generator.unload_model()
         elif _active_video_arch == "CogVideoX" and cogvideox_generator is not None:
             cogvideox_generator.unload_model()
 
@@ -1691,12 +1728,12 @@ async def api_load_video_model(body: dict):
         old_gen = generators.get(_active_arch)
         if old_gen is not None and old_gen.pipe is not None:
             old_gen.unload_model()
-        if _active_video_arch == "CogVideoX":
-            if video_generator is not None:
-                video_generator.unload_model()
-        else:
-            if cogvideox_generator is not None:
-                cogvideox_generator.unload_model()
+        if _active_video_arch != "WAN" and video_generator is not None:
+            video_generator.unload_model()
+        if _active_video_arch != "WAN MoE" and wan_moe_generator is not None:
+            wan_moe_generator.unload_model()
+        if _active_video_arch != "CogVideoX" and cogvideox_generator is not None:
+            cogvideox_generator.unload_model()
         if animatediff_generator is not None:
             animatediff_generator.unload_model()
 
@@ -1704,6 +1741,7 @@ async def api_load_video_model(body: dict):
             sync_broadcast({"type": "progress", "message": msg})
 
         vg.load_model(model_name, progress_callback=progress_cb)
+        _broadcast_vram_update()
         return {
             "status": f"Loaded: {model_name}",
             "model": model_name,
@@ -1722,7 +1760,7 @@ async def api_video_loras():
 
 
 @app.get("/api/video/vram-estimate")
-async def api_video_vram_estimate(duration: float = 2, fps: int = 24):
+async def api_video_vram_estimate(duration: float = 2, fps: int = 24, resolution: str = "480p"):
     raw_frames = int(duration * fps)
     # Match the over-request logic used during generation
     if _active_video_arch != "CogVideoX":
@@ -1730,13 +1768,21 @@ async def api_video_vram_estimate(duration: float = 2, fps: int = 24):
     else:
         num_frames = _round_video_frames(raw_frames)
 
+    vg = _get_active_video_generator()
     if _active_video_arch == "CogVideoX":
-        vg = _get_active_video_generator()
         is_2b = not getattr(vg, "_model_name", "") or "2b" in (getattr(vg, "_model_name", "") or "").lower()
         estimated = _estimate_cogvideox_vram_gb(num_frames, is_2b=is_2b)
+    elif _active_video_arch == "WAN MoE":
+        # Both experts are ~14B but run sequentially (never simultaneously in
+        # VRAM) thanks to enable_model_cpu_offload() — use the same estimator
+        # as the dense WAN 14B path (is_lite=False), not a 2x multiplier.
+        # Resolution is only meaningful for WAN MoE — other WAN architectures
+        # are fixed at 480p, so forward width/height only here.
+        width, height = (1280, 720) if resolution == "720p" else (832, 480)
+        estimated = _estimate_video_vram_gb(num_frames, is_lite=False, width=width, height=height)
     else:
-        vg_name = video_generator._model_name if video_generator is not None else None
-        is_lite = vg_name and "1.3B" in vg_name
+        vg_name = getattr(vg, "_model_name", None)
+        is_lite = bool(vg_name and "1.3B" in vg_name)
         estimated = _estimate_video_vram_gb(num_frames, is_lite=is_lite)
 
     if torch.cuda.is_available():
@@ -1804,6 +1850,11 @@ async def api_video_generate(body: dict):
     guidance = float(body.get("guidance_scale", 9.0))
     sampler = body.get("scheduler", "UniPC")
 
+    # Resolution is only meaningful for WAN MoE — Wan2.2-T2V-A14B supports
+    # both 480p and 720p natively. Other WAN architectures (T2V, I2V, FLF2V)
+    # stay fixed at their own hardcoded resolution regardless of this value.
+    moe_resolution = body.get("resolution", "480p") if _active_video_arch == "WAN MoE" else "480p"
+
     # VRAM safety check
     import gc as _gc
     _gc.collect()
@@ -1813,8 +1864,17 @@ async def api_video_generate(body: dict):
     if _active_video_arch == "CogVideoX":
         is_2b = "2b" in (getattr(vg, "_model_name", "") or "").lower()
         estimated_vram = _estimate_cogvideox_vram_gb(num_frames, is_2b=is_2b)
+    elif _active_video_arch == "WAN MoE":
+        # Both experts are ~14B but run sequentially (never simultaneously in
+        # VRAM) thanks to enable_model_cpu_offload() — use the same estimator
+        # as the dense WAN 14B path (is_lite=False), not a 2x multiplier.
+        # 720p needs meaningfully more VRAM — forward the real width/height
+        # so this doesn't silently under-estimate for users who opt into it.
+        moe_width, moe_height = (1280, 720) if moe_resolution == "720p" else (832, 480)
+        estimated_vram = _estimate_video_vram_gb(num_frames, is_lite=False, width=moe_width, height=moe_height)
     else:
-        is_lite = getattr(vg, "_model_name", "") and "1.3B" in vg._model_name
+        vg_name = getattr(vg, "_model_name", None)
+        is_lite = bool(vg_name and "1.3B" in vg_name)
         estimated_vram = _estimate_video_vram_gb(num_frames, is_lite=is_lite)
 
     sync_broadcast({
@@ -1833,7 +1893,8 @@ async def api_video_generate(body: dict):
             seed=actual_seed,
             scheduler_name=sampler,
             progress_callback=lambda msg: sync_broadcast({"type": "progress", "message": msg}),
-            vae_batch_frames=8,
+            resolution=moe_resolution,
+            vae_batch_frames=4 if (_active_video_arch == "WAN MoE" and moe_resolution == "720p") else 8,
         )
     except Exception as e:
         sync_broadcast({"type": "error", "message": str(e)})
@@ -2307,6 +2368,8 @@ async def api_animate_load(body: dict):
             old_gen.unload_model()
         if video_generator is not None:
             video_generator.unload_model()
+        if wan_moe_generator is not None:
+            wan_moe_generator.unload_model()
         if cogvideox_generator is not None:
             cogvideox_generator.unload_model()
 

@@ -124,6 +124,7 @@ ARCH_DEFAULTS = {
 COGVIDEOX_DIR = MODEL_CACHE_DIR / "cogvideox"
 COGVIDEOX_LORA_DIR = LORA_DIR / "cogvideox"
 WAN_I2V_DIR = MODEL_CACHE_DIR / "wan_i2v"
+WAN_FLF2V_DIR = MODEL_CACHE_DIR / "wan_flf2v"
 
 VIDEO_ARCHITECTURES = ["WAN", "CogVideoX"]
 
@@ -161,5 +162,5 @@ VIDEO_ARCH_DEFAULTS = {
 # Auto-create architecture subdirectories
 for _d in (list(ARCH_MODEL_DIRS.values()) + list(ARCH_LORA_DIRS.values())
            + list(VIDEO_ARCH_MODEL_DIRS.values()) + list(VIDEO_ARCH_LORA_DIRS.values())
-           + [VAE_DIR, PROFILES_DIR, WAN_I2V_DIR, CONTROLNET_DIR]):
+           + [VAE_DIR, PROFILES_DIR, WAN_I2V_DIR, WAN_FLF2V_DIR, CONTROLNET_DIR]):
     _d.mkdir(parents=True, exist_ok=True)

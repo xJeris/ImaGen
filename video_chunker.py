@@ -182,10 +182,8 @@ def _decode_animatediff_chunked(video_generator, latents, vae, vae_batch_frames,
 
 
 def _is_animatediff_generator(video_generator):
-    """Check if this is an AnimateDiffGenerator by looking for source_image param."""
-    import inspect
-    sig = inspect.signature(video_generator.generate_latents)
-    return "source_image" in sig.parameters
+    """Check if this is an AnimateDiffGenerator."""
+    return type(video_generator).__name__ == "AnimateDiffGenerator"
 
 
 def _is_cogvideox_generator(video_generator):
@@ -196,6 +194,11 @@ def _is_cogvideox_generator(video_generator):
 def _is_wan_i2v_generator(video_generator):
     """Check if this is a WanI2VGenerator."""
     return type(video_generator).__name__ == "WanI2VGenerator"
+
+
+def _is_wan_flf2v_generator(video_generator):
+    """Check if this is a WanFLF2VGenerator."""
+    return type(video_generator).__name__ == "WanFLF2VGenerator"
 
 
 def _decode_cogvideox_chunked(video_generator, latents, vae, vae_batch_frames,
@@ -234,6 +237,8 @@ def generate_video_chunked(
     # AnimateDiff-specific parameters
     source_image=None,
     controlnet_conditioning_scale=1.0,
+    # WAN FLF2V-specific parameter (last frame conditioning image)
+    last_image=None,
     # VAE decode batch size (temporal frames per batch)
     vae_batch_frames=8,
 ):
@@ -255,6 +260,7 @@ def generate_video_chunked(
     is_animatediff = _is_animatediff_generator(video_generator)
     is_cogvideox = _is_cogvideox_generator(video_generator)
     is_wan_i2v = _is_wan_i2v_generator(video_generator)
+    is_wan_flf2v = _is_wan_flf2v_generator(video_generator)
 
     # ================================================================
     # CogVideoX: single-pass pipeline (diffusion + VAE decode together)
@@ -320,6 +326,18 @@ def generate_video_chunked(
                 num_inference_steps=num_inference_steps,
                 guidance_scale=guidance_scale,
                 controlnet_conditioning_scale=controlnet_conditioning_scale,
+                seed=seed,
+                scheduler_name=scheduler_name,
+            )
+        elif is_wan_flf2v:
+            latents = video_generator.generate_latents(
+                source_image=source_image,
+                last_image=last_image,
+                positive_prompt=positive_prompt,
+                negative_prompt=negative_prompt,
+                num_frames=num_frames_total,
+                num_inference_steps=num_inference_steps,
+                guidance_scale=guidance_scale,
                 seed=seed,
                 scheduler_name=scheduler_name,
             )

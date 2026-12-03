@@ -1,5 +1,6 @@
 diffusers>=0.31.0
 transformers>=4.40.0
+ftfy>=6.0.0
 accelerate>=1.0.0
 safetensors>=0.4.0
 compel>=2.0.0

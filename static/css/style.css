@@ -1097,6 +1097,10 @@ body {
   color: var(--text-muted);
 }
 
+.flf2v-canvas {
+  max-width: 1200px;
+}
+
 /* ── Preview Files gallery ── */
 .preview-grid {
   display: grid;

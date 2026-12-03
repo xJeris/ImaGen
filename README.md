@@ -19,6 +19,7 @@ A fully self-contained AI image and video generator that runs entirely on your l
 - **ControlNet** — Guide image generation with structural control (edge maps, depth maps, poses, line art) using built-in preprocessors
 - **Text to Video** — Generate short video clips (1–5 seconds) using WAN 2.1 or CogVideoX models
 - **Image to Video** — Convert a still image into a video using WAN I2V or CogVideoX I2V
+- **First-Last-Frame-to-Video** — Generate a video that transitions between a specified start and end frame using WAN FLF2V
 - **Image Animation** — Animate a still image using AnimateDiff + SparseCtrl (SD 1.5)
 - **Weighted Prompts** — Fine-tune emphasis with `[green curtains:1.5]` syntax
 - **Dual LoRA Support** — Load up to two LoRA adapters simultaneously with independent weight controls; trigger words display automatically when available
@@ -148,6 +149,18 @@ Convert a still image into a video using WAN I2V or CogVideoX I2V:
 
 **CogVideoX I2V** reuses the loaded T2V model (no extra download). **WAN I2V** requires a separate model placed in `models/wan_i2v/` (different transformer architecture + CLIP image encoder).
 
+### First-Last-Frame-to-Video
+
+Generate a video that transitions between two specified frames using WAN FLF2V:
+
+1. Select the **First-Last-Frame** sub-tab in the Video Generator
+2. Upload a **first frame** and a **last frame** image
+3. Enter a prompt describing the motion/transition between them
+4. Set duration, FPS, and other video settings
+5. Click **Generate**
+
+FLF2V requires the dedicated `Wan2.1-FLF2V-14B-720P-diffusers` checkpoint placed in `models/wan_flf2v/` — there is no 1.3B variant and no 480p variant, so generation always runs at 1280x720 with 4-bit quantization. This is the largest and slowest video model in ImaGen (~84GB on disk, ~60+ seconds per diffusion step on an RTX 4090) — expect a 25-step generation to take roughly 30 minutes for diffusion alone, before VAE decode.
+
 ### Animate Image
 
 1. Load an SD 1.5 base model, motion adapter, and SparseControlNet from the `models/animatediff/` folder
@@ -265,6 +278,8 @@ LoRA files follow the same pattern (`loras/`, `loras/pony/`, `loras/illustrious/
 
 **WAN 2.1 (I2V)** — Download in diffusers format and place in `models/wan_i2v/`. These use a different transformer architecture than T2V models and cannot be interchanged.
 
+**WAN 2.1 (FLF2V)** — Download `Wan2.1-FLF2V-14B-720P-diffusers` and place in `models/wan_flf2v/`. 14B-only, ~84GB on disk, generates natively at 1280x720.
+
 **CogVideoX** — Download in diffusers format and place in `models/cogvideox/`. The same model works for both T2V and I2V.
 
 | Model | VRAM | Speed | Resolution |
@@ -305,7 +320,7 @@ ImaGen/
 ├── pipeline.py             # Image generation pipeline (txt2img, img2img, inpainting)
 ├── flux_pipeline.py        # Flux image generation pipeline
 ├── krea2_pipeline.py       # Krea 2 image generation pipeline (12.9B DiT, Turbo/Raw)
-├── video_pipeline.py       # Video generation pipeline (WAN 2.1 T2V + I2V)
+├── video_pipeline.py       # Video generation pipeline (WAN 2.1 T2V + I2V + FLF2V)
 ├── cogvideox_pipeline.py   # CogVideoX video pipeline (T2V + I2V, fp16 diffusion + fp32 VAE decode)
 ├── video_chunker.py        # VRAM-safe video generation (chunked VAE decode)
 ├── animatediff_pipeline.py # Image animation pipeline (AnimateDiff + SparseCtrl)
@@ -329,6 +344,7 @@ ImaGen/
 │   │   └── _encoders/      # Auto-cached text encoder + VAE (single-file loading)
 │   ├── wan/                # WAN 2.1 T2V video models
 │   ├── wan_i2v/            # WAN 2.1 I2V video models
+│   ├── wan_flf2v/          # WAN 2.1 FLF2V video models (14B-only)
 │   ├── cogvideox/          # CogVideoX video models (T2V + I2V)
 │   ├── animatediff/        # AnimateDiff components (base model, motion adapter, SparseCtrl)
 │   ├── controlnet/         # ControlNet models (.safetensors or diffusers dirs)
@@ -383,6 +399,7 @@ The only network feature is the **Model Browser** (CivitAI search and download),
 | Krea 2: "INT8-quantised checkpoints..." error | INT8 checkpoints use a quantization format incompatible with diffusers. Use a bf16 or fp8 checkpoint instead |
 | ControlNet tab is dimmed | ControlNet is not supported with Krea 2 — switch to any other architecture |
 | ControlNet preprocessor slow on first use | Preprocessor detector models (~100-300MB each) are downloaded from HuggingFace on first use and cached for future runs |
+| FLF2V: `NameError: name 'ftfy' is not defined` | Run `pip install -r requirements.txt` to pick up the `ftfy` dependency required by the image encoder's CLIP tokenizer path |
 | First run download fails | Internet is needed only once; delete `models/` and retry if interrupted |
 
 ## License

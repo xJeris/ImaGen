@@ -203,6 +203,32 @@
       </div>
     </div>
 
+    <!-- First-Last-Frame-to-Video canvas -->
+    <div class="canvas-area panel-hidden" id="canvas-flf2v">
+      <div class="anim-canvas flf2v-canvas">
+        <div class="anim-panel source" id="flf2v-first-dropzone">
+          <div class="panel-label">First Frame</div>
+          <img id="flf2v-first-preview" style="display:none; max-width:100%; max-height:100%; object-fit:contain;">
+          <div class="panel-icon" id="flf2v-first-icon">&#128247;</div>
+          <div class="panel-hint" id="flf2v-first-hint">Click or drag to upload</div>
+          <button class="clear-source-btn" id="flf2v-clear-first" style="display:none;" title="Clear">&times;</button>
+        </div>
+        <div class="anim-panel source" id="flf2v-last-dropzone">
+          <div class="panel-label">Last Frame</div>
+          <img id="flf2v-last-preview" style="display:none; max-width:100%; max-height:100%; object-fit:contain;">
+          <div class="panel-icon" id="flf2v-last-icon">&#128247;</div>
+          <div class="panel-hint" id="flf2v-last-hint">Click or drag to upload</div>
+          <button class="clear-source-btn" id="flf2v-clear-last" style="display:none;" title="Clear">&times;</button>
+        </div>
+        <div class="anim-panel output">
+          <div class="panel-label">Output</div>
+          <video id="flf2v-player" controls loop style="max-width:100%; max-height:100%; display:none;"></video>
+          <div class="panel-icon" id="flf2v-output-icon">&#127916;</div>
+          <div class="panel-hint" id="flf2v-output-hint">Video will appear here</div>
+        </div>
+      </div>
+    </div>
+
     <!-- Preview Files gallery -->
     <div class="preview-grid panel-hidden" id="canvas-preview" style="flex:1; align-self:stretch;">
       <!-- Populated dynamically -->
@@ -1295,6 +1321,91 @@
       </div>
     </div>
 
+    <!-- === FIRST-LAST-FRAME-TO-VIDEO SIDEBAR === -->
+    <div id="sidebar-flf2v" class="panel-hidden">
+      <div class="sidebar-section">
+        <div class="section-label">Model</div>
+        <div class="form-group">
+          <label class="form-label">WAN FLF2V Model</label>
+          <select class="form-select" id="flf2v-model-select"></select>
+          <button class="btn-secondary" id="btn-load-flf2v-model" style="width:100%; margin-top:4px">Load Model</button>
+        </div>
+        <div class="status-text" id="flf2v-model-status" style="font-size:11px; color:var(--text-muted); margin-top:4px;"></div>
+      </div>
+
+      <div class="sidebar-section">
+        <div class="section-label">Prompt</div>
+        <div class="form-group">
+          <label class="form-label">Positive <span class="token-badge" id="flf2v-positive-prompt-tokens"></span></label>
+          <textarea class="form-textarea" id="flf2v-positive-prompt" rows="3" placeholder="Describe the motion connecting the two frames..."></textarea>
+        </div>
+        <div class="form-group">
+          <label class="form-label">Negative <span class="token-badge" id="flf2v-negative-prompt-tokens"></span></label>
+          <textarea class="form-textarea" id="flf2v-negative-prompt" rows="2" placeholder="What to avoid..." style="min-height:40px"></textarea>
+        </div>
+      </div>
+
+      <div class="sidebar-section">
+        <div class="accordion-header open">
+          <span class="label">Settings</span>
+          <span class="arrow">&#9660;</span>
+        </div>
+        <div class="accordion-body open">
+          <div class="form-group">
+            <label class="form-label">Duration (seconds)</label>
+            <div class="slider-row">
+              <input type="range" id="flf2v-duration" min="1" max="6" value="2" step="0.5">
+              <span class="slider-value">2</span>
+            </div>
+          </div>
+          <div class="form-group">
+            <label class="form-label">FPS</label>
+            <div class="slider-row">
+              <input type="range" id="flf2v-fps" min="6" max="30" value="24">
+              <span class="slider-value">24</span>
+            </div>
+          </div>
+          <div class="form-group">
+            <label class="form-label">Steps</label>
+            <div class="slider-row">
+              <input type="range" id="flf2v-steps" min="1" max="100" value="25">
+              <span class="slider-value">25</span>
+            </div>
+          </div>
+          <div class="form-group">
+            <label class="form-label">CFG Scale</label>
+            <div class="slider-row">
+              <input type="range" id="flf2v-cfg" min="1" max="20" value="5" step="0.5">
+              <span class="slider-value">5</span>
+            </div>
+          </div>
+          <div class="form-group">
+            <label class="form-label">Scheduler</label>
+            <select class="form-select" id="flf2v-scheduler">
+              <option>UniPC</option>
+              <option>Euler</option>
+              <option>DPM++ 2M</option>
+            </select>
+          </div>
+          <div class="seed-row">
+            <div class="form-group">
+              <label class="form-label">Seed</label>
+              <input type="number" class="form-number" id="flf2v-seed" value="-1">
+            </div>
+            <button class="btn-dice" title="Random seed">&#127922;</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="sidebar-section" style="margin-top:auto">
+        <button class="btn-generate" id="btn-generate-flf2v">Generate Video</button>
+        <button class="btn-secondary" id="btn-stop-flf2v" style="display:none; width:100%; margin-top:6px; border-color:var(--danger); color:#fca5a5">Stop</button>
+        <div class="btn-row">
+          <button class="btn-secondary" id="btn-save-flf2v">Save MP4</button>
+        </div>
+      </div>
+    </div>
+
     <!-- === PREVIEW FILES SIDEBAR === -->
     <div id="sidebar-preview" class="panel-hidden">
       <div class="sidebar-section">
@@ -1464,6 +1575,7 @@
   <div id="bottom-video" class="panel-hidden">
     <div class="sub-tab active" data-sub="t2v">Text to Video</div>
     <div class="sub-tab" data-sub="img2vid">Image to Video</div>
+    <div class="sub-tab" data-sub="flf2v">First-Last Frame</div>
     <div class="sub-tab" data-sub="animate">Animate Image</div>
   </div>
 

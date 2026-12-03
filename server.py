@@ -2086,6 +2086,193 @@ async def api_i2v_save():
     return {"status": "Saved", "path": path}
 
 
+# ── First-Last-Frame-to-Video (FLF2V) ─────────────────────────────────────────
+
+_last_flf2v_path: str | None = None
+wan_flf2v_generator = None
+
+
+def _get_wan_flf2v_generator():
+    global wan_flf2v_generator
+    if wan_flf2v_generator is None:
+        from video_pipeline import WanFLF2VGenerator
+        wan_flf2v_generator = WanFLF2VGenerator()
+    return wan_flf2v_generator
+
+
+@app.get("/api/video/flf2v/models")
+async def api_flf2v_models():
+    """List available WAN FLF2V models."""
+    result = {"wan_flf2v_models": []}
+    try:
+        g = _get_wan_flf2v_generator()
+        result["wan_flf2v_models"] = g.get_available_models()
+    except Exception:
+        pass
+    return result
+
+
+@app.post("/api/video/flf2v/model")
+async def api_flf2v_load_model(body: dict):
+    """Load a WAN FLF2V model."""
+    model_name = body.get("model", "")
+    if not model_name:
+        return JSONResponse({"error": "No model specified"}, status_code=400)
+
+    g = _get_wan_flf2v_generator()
+
+    def do_load():
+        g.load_model(
+            model_name,
+            progress_callback=lambda msg: sync_broadcast({"type": "progress", "message": msg}),
+        )
+
+    try:
+        await asyncio.to_thread(do_load)
+    except Exception as e:
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+    return {"status": f"WAN FLF2V model loaded: {model_name}"}
+
+
+@app.post("/api/video/flf2v/generate")
+async def api_video_flf2v_generate(
+    first_image: UploadFile = File(...),
+    last_image: UploadFile = File(...),
+    positive_prompt: str = Form(""),
+    negative_prompt: str = Form(""),
+    description: str = Form(""),
+    duration: float = Form(2),
+    fps: int = Form(24),
+    steps: int = Form(25),
+    guidance_scale: float = Form(5.0),
+    seed: int = Form(-1),
+    scheduler: str = Form("UniPC"),
+    lora1_name: str = Form("None"),
+    lora1_weight: float = Form(1.0),
+    lora2_name: str = Form("None"),
+    lora2_weight: float = Form(1.0),
+):
+    if _model_loading:
+        return JSONResponse({"error": "Model is still loading. Please wait."}, status_code=409)
+
+    global _last_flf2v_path
+
+    first_bytes = await first_image.read()
+    last_bytes = await last_image.read()
+    first_img = Image.open(io.BytesIO(first_bytes)).convert("RGB")
+    last_img = Image.open(io.BytesIO(last_bytes)).convert("RGB")
+
+    try:
+        full_prompt = _build_prompt(positive_prompt, description)
+    except ValueError as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
+
+    actual_seed = _resolve_seed(int(seed))
+    target_frames = int(duration * fps)
+
+    vg = _get_wan_flf2v_generator()
+    if vg.pipe is None:
+        return JSONResponse({"error": "Load a WAN FLF2V model first."}, status_code=400)
+
+    # Same WAN VAE temporal-decode boundary loss as I2V: over-request and trim.
+    num_frames = _round_video_frames(target_frames + 4)
+
+    lora_dir = config.VIDEO_ARCH_LORA_DIRS["WAN"]
+    lora_list = []
+    if lora1_name and lora1_name != "None":
+        lora_list.append((str(lora_dir / lora1_name), float(lora1_weight)))
+    if lora2_name and lora2_name != "None":
+        lora_list.append((str(lora_dir / lora2_name), float(lora2_weight)))
+    if lora_list:
+        vg.load_loras(lora_list)
+    else:
+        vg.unload_loras()
+
+    sync_broadcast({
+        "type": "status",
+        "message": f"Generating FLF2V: {num_frames} frames...",
+    })
+
+    vg._progress_callback = _make_step_cb()
+
+    try:
+        frames = await asyncio.to_thread(
+            generate_video_chunked,
+            video_generator=vg,
+            positive_prompt=full_prompt,
+            negative_prompt=negative_prompt,
+            num_frames_total=num_frames,
+            num_inference_steps=int(steps),
+            guidance_scale=float(guidance_scale),
+            seed=actual_seed,
+            scheduler_name=scheduler,
+            progress_callback=lambda msg: sync_broadcast({"type": "progress", "message": msg}),
+            source_image=first_img,
+            last_image=last_img,
+            # Smaller batch than I2V's 480p default (8) since FLF2V decodes
+            # natively at 720p — each batch is ~2.25x the pixel count.
+            vae_batch_frames=4,
+        )
+    except Exception as e:
+        vg._progress_callback = None
+        sync_broadcast({"type": "error", "message": str(e)})
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+    vg._progress_callback = None
+
+    if frames is None or len(frames) == 0:
+        sync_broadcast({"type": "status", "message": "Generation stopped."})
+        return {"status": "interrupted", "seed": actual_seed}
+
+    if _last_flf2v_path:
+        try:
+            Path(_last_flf2v_path).unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    import tempfile
+    tmp = tempfile.NamedTemporaryFile(suffix=".mp4", delete=False)
+    tmp.close()
+
+    if len(frames) > target_frames:
+        frames = frames[:target_frames]
+
+    sync_broadcast({"type": "status", "message": "Exporting video..."})
+    vg.export_video(frames, tmp.name, fps=fps)
+    _last_flf2v_path = tmp.name
+
+    sync_broadcast({"type": "status", "message": f"Done. Seed: {actual_seed}"})
+    return {
+        "status": "ok",
+        "seed": actual_seed,
+        "num_frames": len(frames),
+        "video_url": f"/api/video/flf2v/preview?t={int(datetime.now().timestamp())}",
+    }
+
+
+@app.get("/api/video/flf2v/preview")
+async def api_flf2v_preview():
+    if _last_flf2v_path and Path(_last_flf2v_path).exists():
+        return FileResponse(_last_flf2v_path, media_type="video/mp4")
+    return JSONResponse({"error": "No video available"}, status_code=404)
+
+
+@app.post("/api/video/flf2v/interrupt")
+async def api_flf2v_interrupt():
+    if wan_flf2v_generator:
+        wan_flf2v_generator.interrupt()
+    return {"status": "Interrupt requested"}
+
+
+@app.post("/api/video/flf2v/save")
+async def api_flf2v_save():
+    path = _video_save_impl(_last_flf2v_path, "flf2v")
+    if not path:
+        return JSONResponse({"error": "No video to save"}, status_code=400)
+    return {"status": "Saved", "path": path}
+
+
 # ── AnimateDiff: model management ─────────────────────────────────────────────
 
 @app.get("/api/animate/models")

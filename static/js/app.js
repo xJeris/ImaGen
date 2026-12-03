@@ -34,6 +34,10 @@ const state = {
   // Img2Vid state
   i2vGenerating: false,
   i2vSourceFile: null,    // File object for img2vid source
+  // First-Last-Frame-to-Video state
+  flf2vGenerating: false,
+  flf2vFirstFile: null,   // File object for FLF2V first frame
+  flf2vLastFile: null,    // File object for FLF2V last frame
   // ControlNet state
   cnGenerating: false,
   cnSourceFile: null,     // File object for ControlNet source
@@ -658,6 +662,59 @@ document.addEventListener('DOMContentLoaded', async () => {
   loadI2VModelList();
 
   // ══════════════════════════════════════════════════════════
+  // FIRST-LAST-FRAME-TO-VIDEO WIRING
+  // ══════════════════════════════════════════════════════════
+
+  initFLF2VSourceUpload();
+
+  // Wire FLF2V model load button
+  const loadFLF2VBtn = $('#btn-load-flf2v-model');
+  if (loadFLF2VBtn) {
+    loadFLF2VBtn.addEventListener('click', async () => {
+      const modelSel = $('#flf2v-model-select');
+      if (!modelSel || !modelSel.value) { showMessage('error', 'Select a model'); return; }
+      try {
+        showMessage('info', 'Loading WAN FLF2V model...');
+        const result = await API.loadFLF2VModel(modelSel.value);
+        showMessage('success', result.status);
+        $('#flf2v-model-status').textContent = result.status;
+      } catch (e) {
+        showMessage('error', e.message);
+      }
+    });
+  }
+
+  // Wire FLF2V generate button
+  const flf2vBtn = $('#btn-generate-flf2v');
+  if (flf2vBtn) {
+    flf2vBtn.addEventListener('click', () => runFLF2VGeneration());
+  }
+
+  // Wire FLF2V stop button
+  const stopFLF2VBtn = $('#btn-stop-flf2v');
+  if (stopFLF2VBtn) {
+    stopFLF2VBtn.addEventListener('click', async () => {
+      try { await API.interruptFLF2V(); showMessage('info', 'Stopping...'); } catch (e) { showMessage('error', e.message); }
+    });
+  }
+
+  // Wire FLF2V save button
+  const saveFLF2VBtn = $('#btn-save-flf2v');
+  if (saveFLF2VBtn) {
+    saveFLF2VBtn.addEventListener('click', async () => {
+      try {
+        const result = await API.saveFLF2V();
+        showMessage('success', `Saved: ${result.path}`);
+      } catch (e) {
+        showMessage('error', e.message);
+      }
+    });
+  }
+
+  // Load FLF2V model list
+  loadFLF2VModelList();
+
+  // ══════════════════════════════════════════════════════════
   // CONTROLNET WIRING
   // ══════════════════════════════════════════════════════════
 
@@ -944,18 +1001,18 @@ function switchSubMode(sub, el) {
   // Canvas panel mapping
   const canvasPanels = {
     t2i: 'canvas-image', i2i: 'canvas-i2i', inpaint: 'canvas-inpaint', controlnet: 'canvas-controlnet',
-    t2v: 'canvas-video', img2vid: 'canvas-img2vid', animate: 'canvas-animate',
+    t2v: 'canvas-video', img2vid: 'canvas-img2vid', flf2v: 'canvas-flf2v', animate: 'canvas-animate',
     browse: 'canvas-browser', preview: 'canvas-preview', train: 'canvas-training',
   };
   // Sidebar panel mapping
   const sidebarPanels = {
     t2i: 'sidebar-image', i2i: 'sidebar-i2i', inpaint: 'sidebar-inpaint', controlnet: 'sidebar-controlnet',
-    t2v: 'sidebar-video', img2vid: 'sidebar-img2vid', animate: 'sidebar-animate',
+    t2v: 'sidebar-video', img2vid: 'sidebar-img2vid', flf2v: 'sidebar-flf2v', animate: 'sidebar-animate',
     browse: 'sidebar-browser', preview: 'sidebar-preview', train: 'sidebar-training',
   };
 
-  const allCanvas = ['canvas-image', 'canvas-i2i', 'canvas-inpaint', 'canvas-controlnet', 'canvas-video', 'canvas-img2vid', 'canvas-animate', 'canvas-browser', 'canvas-preview', 'canvas-training'];
-  const allSidebar = ['sidebar-image', 'sidebar-i2i', 'sidebar-inpaint', 'sidebar-controlnet', 'sidebar-video', 'sidebar-img2vid', 'sidebar-animate', 'sidebar-browser', 'sidebar-preview', 'sidebar-training'];
+  const allCanvas = ['canvas-image', 'canvas-i2i', 'canvas-inpaint', 'canvas-controlnet', 'canvas-video', 'canvas-img2vid', 'canvas-flf2v', 'canvas-animate', 'canvas-browser', 'canvas-preview', 'canvas-training'];
+  const allSidebar = ['sidebar-image', 'sidebar-i2i', 'sidebar-inpaint', 'sidebar-controlnet', 'sidebar-video', 'sidebar-img2vid', 'sidebar-flf2v', 'sidebar-animate', 'sidebar-browser', 'sidebar-preview', 'sidebar-training'];
 
   allCanvas.forEach(id => {
     const el2 = document.getElementById(id);
@@ -2748,6 +2805,162 @@ function setI2VGeneratingUI(generating) {
 }
 
 // ══════════════════════════════════════════════════════════════
+// FIRST-LAST-FRAME-TO-VIDEO
+// ══════════════════════════════════════════════════════════════
+
+async function loadFLF2VModelList() {
+  try {
+    const data = await API.getFLF2VModels();
+    if (data.wan_flf2v_models) {
+      populateSelect('#flf2v-model-select', data.wan_flf2v_models, '(none)');
+    }
+  } catch (e) {
+    // Not critical
+  }
+}
+
+function _initFLF2VDropzone(slotId, stateKey) {
+  const dropzone = $(`#flf2v-${slotId}-dropzone`);
+  if (!dropzone) return;
+
+  const fileInput = document.createElement('input');
+  fileInput.type = 'file';
+  fileInput.accept = 'image/*';
+  fileInput.style.display = 'none';
+  dropzone.appendChild(fileInput);
+
+  dropzone.addEventListener('click', (e) => {
+    if (e.target.id === `flf2v-clear-${slotId}`) return;
+    fileInput.click();
+  });
+
+  fileInput.addEventListener('change', () => {
+    if (fileInput.files.length > 0) handleFLF2VFile(slotId, stateKey, fileInput.files[0]);
+  });
+
+  dropzone.addEventListener('dragover', (e) => { e.preventDefault(); dropzone.classList.add('drag-over'); });
+  dropzone.addEventListener('dragleave', () => dropzone.classList.remove('drag-over'));
+  dropzone.addEventListener('drop', (e) => {
+    e.preventDefault();
+    dropzone.classList.remove('drag-over');
+    if (e.dataTransfer.files.length > 0) handleFLF2VFile(slotId, stateKey, e.dataTransfer.files[0]);
+  });
+
+  const clearBtn = $(`#flf2v-clear-${slotId}`);
+  if (clearBtn) {
+    clearBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      clearFLF2VSource(slotId, stateKey);
+    });
+  }
+}
+
+function initFLF2VSourceUpload() {
+  _initFLF2VDropzone('first', 'flf2vFirstFile');
+  _initFLF2VDropzone('last', 'flf2vLastFile');
+}
+
+function handleFLF2VFile(slotId, stateKey, file) {
+  if (!file.type.startsWith('image/')) {
+    showMessage('error', 'Please upload an image file.');
+    return;
+  }
+  state[stateKey] = file;
+  const preview = $(`#flf2v-${slotId}-preview`);
+  const icon = $(`#flf2v-${slotId}-icon`);
+  const hint = $(`#flf2v-${slotId}-hint`);
+  const clearBtn = $(`#flf2v-clear-${slotId}`);
+
+  if (preview) {
+    preview.src = URL.createObjectURL(file);
+    preview.style.display = 'block';
+  }
+  if (icon) icon.style.display = 'none';
+  if (hint) hint.style.display = 'none';
+  if (clearBtn) clearBtn.style.display = 'block';
+}
+
+function clearFLF2VSource(slotId, stateKey) {
+  state[stateKey] = null;
+  const preview = $(`#flf2v-${slotId}-preview`);
+  const icon = $(`#flf2v-${slotId}-icon`);
+  const hint = $(`#flf2v-${slotId}-hint`);
+  const clearBtn = $(`#flf2v-clear-${slotId}`);
+
+  if (preview) { preview.style.display = 'none'; preview.src = ''; }
+  if (icon) icon.style.display = 'block';
+  if (hint) hint.style.display = 'block';
+  if (clearBtn) clearBtn.style.display = 'none';
+}
+
+async function runFLF2VGeneration() {
+  if (state.flf2vGenerating) return;
+  dismissMessage();
+  if (!state.flf2vFirstFile || !state.flf2vLastFile) {
+    showMessage('error', 'Please upload both a first frame and a last frame.');
+    return;
+  }
+
+  const fd = new FormData();
+  fd.append('first_image', state.flf2vFirstFile);
+  fd.append('last_image', state.flf2vLastFile);
+  fd.append('positive_prompt', $('#flf2v-positive-prompt')?.value || '');
+  fd.append('negative_prompt', $('#flf2v-negative-prompt')?.value || '');
+  fd.append('duration', $('#flf2v-duration')?.value || '2');
+  fd.append('fps', $('#flf2v-fps')?.value || '24');
+  fd.append('steps', $('#flf2v-steps')?.value || '25');
+  fd.append('guidance_scale', $('#flf2v-cfg')?.value || '5');
+  fd.append('seed', $('#flf2v-seed')?.value || '-1');
+  fd.append('scheduler', $('#flf2v-scheduler')?.value || 'UniPC');
+
+  state.flf2vGenerating = true;
+  setFLF2VGeneratingUI(true);
+
+  try {
+    const result = await API.generateFLF2V(fd);
+
+    if (result.status === 'interrupted') {
+      showMessage('info', 'Generation stopped.');
+    } else if (result.video_url) {
+      displayFLF2VVideo(result.video_url);
+      showMessage('success', `Video generated. Seed: ${result.seed} | ${result.num_frames} frames`);
+    }
+  } catch (e) {
+    showMessage('error', e.message);
+  } finally {
+    state.flf2vGenerating = false;
+    setFLF2VGeneratingUI(false);
+    try {
+      const status = await API.getStatus();
+      updateVRAM(status.vram);
+    } catch (_) {}
+  }
+}
+
+function displayFLF2VVideo(url) {
+  const player = $('#flf2v-player');
+  const icon = $('#flf2v-output-icon');
+  const hint = $('#flf2v-output-hint');
+  if (player) {
+    player.src = url;
+    player.style.display = 'block';
+    player.load();
+  }
+  if (icon) icon.style.display = 'none';
+  if (hint) hint.style.display = 'none';
+}
+
+function setFLF2VGeneratingUI(generating) {
+  const genBtn = $('#btn-generate-flf2v');
+  const stopBtn = $('#btn-stop-flf2v');
+  if (genBtn) {
+    genBtn.disabled = generating;
+    genBtn.textContent = generating ? 'Generating...' : 'Generate Video';
+  }
+  if (stopBtn) stopBtn.style.display = generating ? 'inline-block' : 'none';
+}
+
+// ══════════════════════════════════════════════════════════════
 // CONTROLNET
 // ══════════════════════════════════════════════════════════════
 
@@ -3232,7 +3445,7 @@ document.addEventListener('DOMContentLoaded', () => {
       const sub = state.subMode || state.mode;
       const stopMap = {
         t2i: '#btn-stop', i2i: '#btn-stop-i2i', inpaint: '#btn-stop-inpaint', controlnet: '#btn-stop-controlnet',
-        t2v: '#btn-stop-video', img2vid: '#btn-stop-i2v', animate: '#btn-stop-anim', train: '#btn-stop-train',
+        t2v: '#btn-stop-video', img2vid: '#btn-stop-i2v', flf2v: '#btn-stop-flf2v', animate: '#btn-stop-anim', train: '#btn-stop-train',
       };
       const stopBtn = $(stopMap[sub]);
       if (stopBtn && stopBtn.style.display !== 'none') stopBtn.click();
@@ -3245,7 +3458,7 @@ document.addEventListener('DOMContentLoaded', () => {
       const sub = state.subMode || state.mode;
       const btnMap = {
         t2i: '#btn-generate', i2i: '#btn-generate-i2i', inpaint: '#btn-generate-inpaint', controlnet: '#btn-generate-controlnet',
-        t2v: '#btn-generate-video', img2vid: '#btn-generate-i2v', animate: '#btn-animate', train: '#btn-train',
+        t2v: '#btn-generate-video', img2vid: '#btn-generate-i2v', flf2v: '#btn-generate-flf2v', animate: '#btn-animate', train: '#btn-train',
       };
       const btn = $(btnMap[sub]);
       if (btn && !btn.disabled) btn.click();
@@ -3258,7 +3471,7 @@ document.addEventListener('DOMContentLoaded', () => {
       const sub = state.subMode || state.mode;
       const saveMap = {
         t2i: '#btn-save', i2i: '#btn-save-i2i', inpaint: '#btn-save-inpaint', controlnet: '#btn-save-controlnet',
-        t2v: '#btn-save-video', img2vid: '#btn-save-i2v', animate: '#btn-save-anim',
+        t2v: '#btn-save-video', img2vid: '#btn-save-i2v', flf2v: '#btn-save-flf2v', animate: '#btn-save-anim',
       };
       const btn = $(saveMap[sub]);
       if (btn) btn.click();
@@ -3286,6 +3499,8 @@ document.addEventListener('DOMContentLoaded', () => {
     { id: 'video-negative-prompt', mode: 'video' },
     { id: 'i2v-positive-prompt', mode: 'video' },
     { id: 'i2v-negative-prompt', mode: 'video' },
+    { id: 'flf2v-positive-prompt', mode: 'video' },
+    { id: 'flf2v-negative-prompt', mode: 'video' },
     { id: 'anim-positive-prompt', mode: 'video' },
     { id: 'anim-negative-prompt', mode: 'video' },
   ];

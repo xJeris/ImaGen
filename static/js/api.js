@@ -314,6 +314,32 @@ const API = {
     return this.post('/api/video/i2v/save');
   },
 
+  // ── First-Last-Frame-to-Video ─────────────────────────────
+
+  getFLF2VModels() {
+    return this.get('/api/video/flf2v/models');
+  },
+
+  loadFLF2VModel(model) {
+    return this.post('/api/video/flf2v/model', { model });
+  },
+
+  generateFLF2V(formData) {
+    return this.postForm('/api/video/flf2v/generate', formData);
+  },
+
+  getFLF2VPreviewUrl() {
+    return `/api/video/flf2v/preview?t=${Date.now()}`;
+  },
+
+  interruptFLF2V() {
+    return this.post('/api/video/flf2v/interrupt');
+  },
+
+  saveFLF2V() {
+    return this.post('/api/video/flf2v/save');
+  },
+
   // ── ControlNet ──────────────────────────────────────────────
 
   getControlNetModels() {

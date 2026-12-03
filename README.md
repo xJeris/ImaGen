@@ -159,7 +159,7 @@ Generate a video that transitions between two specified frames using WAN FLF2V:
 4. Set duration, FPS, and other video settings
 5. Click **Generate**
 
-FLF2V requires the dedicated `Wan2.1-FLF2V-14B-720P-diffusers` checkpoint placed in `models/wan_flf2v/` — there is no 1.3B variant and no 480p variant, so generation always runs at 1280x720 with 4-bit quantization. This is the largest and slowest video model in ImaGen (~84GB on disk, ~60+ seconds per diffusion step on an RTX 4090) — expect a 25-step generation to take roughly 30 minutes for diffusion alone, before VAE decode.
+FLF2V requires the `Wan2.1-FLF2V-14B-720P-diffusers` checkpoint placed in `models/wan_flf2v/` — no 1.3B or 480p variant exists, so generation always runs at 1280x720 with 4-bit quantization (~84GB on disk). This is the largest and slowest video model in ImaGen — expect roughly 30 minutes for a 25-step generation on an RTX 4090.
 
 ### Animate Image
 
@@ -181,9 +181,7 @@ AnimateDiff generates at 512x512 (source images are automatically resized). The 
 
 Videos are exported as MP4. WAN uses single-pass diffusion with chunked VAE decode. CogVideoX runs diffusion in fp16 with sequential CPU offload, then decodes the VAE in float32 with spatial tiling.
 
-**WAN MoE** (Wan 2.2 T2V-A14B) is a dual-expert mixture-of-experts model — a high-noise and a low-noise transformer, switched automatically by diffusers partway through denoising. Both experts are 4-bit quantized and run sequentially (never simultaneously in VRAM), so peak VRAM usage is similar to the existing single-expert 14B WAN models (~7GB), even though the on-disk download is roughly double since both experts need separate weights.
-
-WAN MoE also supports a **720p resolution option** (1280x720, selectable alongside the default 480p) since Wan2.2-T2V-A14B officially supports both natively. 720p needs significantly more VRAM than 480p — expected to need well above the 24GB baseline this project's primary dev environment targets, so it's offered as an opt-in for users with more VRAM headroom rather than a recommended default.
+**WAN MoE** (Wan 2.2 T2V-A14B) is a dual-expert mixture-of-experts model — a high-noise and low-noise transformer, switched automatically partway through denoising. VRAM usage is similar to the single-expert 14B WAN model (~7GB) since experts run sequentially. Also supports an opt-in **720p** resolution option (alongside the default 480p), which needs significantly more VRAM.
 
 ### Preview Files
 
@@ -281,11 +279,11 @@ LoRA files follow the same pattern (`loras/`, `loras/pony/`, `loras/illustrious/
 | WAN 2.1 1.3B (Lite) | ~5GB | 1–2 minutes | Good for simple scenes |
 | WAN 2.1 14B (Full) | ~7GB (4-bit) | Slower | Higher quality, more detail |
 
-**WAN 2.2 (T2V MoE)** — Download `Wan2.2-T2V-A14B-Diffusers` and place in `models/wan_moe/`. Dual-expert mixture-of-experts (separate `transformer`/high-noise and `transformer_2`/low-noise checkpoints, switched mid-denoising by diffusers at `boundary_ratio=0.875`, confirmed matching this checkpoint's own `model_index.json`). 14B-class, **~118GB on disk** (each expert plus an 11GB UMT5 text encoder — notably more than a simple "2x a single 14B WAN model" estimate, since each expert and the text encoder are shipped at a less space-efficient precision than the existing WAN checkpoints). VRAM at inference is still ~7GB (4-bit) at 480p since the experts run sequentially, never simultaneously, thanks to `enable_model_cpu_offload()`. Supports both the standard 832x480 WAN resolution and an opt-in **720p (1280x720)** mode — Wan2.2-T2V-A14B officially supports both natively — selectable from a resolution dropdown that only appears when WAN MoE is active. 720p needs meaningfully more VRAM and roughly doubles per-step generation time; confirmed working on a 24GB RTX 4090 but tight. Selectable as its own architecture in the Text to Video dropdown.
+**WAN 2.2 (T2V MoE)** — Download `Wan2.2-T2V-A14B-Diffusers` and place in `models/wan_moe/`. Dual-expert mixture-of-experts model (~118GB on disk). ~7GB VRAM at 480p (4-bit quantized, experts run sequentially). Also supports an opt-in 720p mode, selectable from a resolution dropdown when WAN MoE is active — needs more VRAM and roughly doubles per-step time. Selectable as its own architecture in the Text to Video dropdown.
 
-> **Note:** Because WAN MoE (and the dense 14B WAN checkpoint) use `enable_model_cpu_offload()`, model weights sit on CPU RAM between calls and only move to GPU during an actual generation — so the VRAM indicator can show mostly-free VRAM right after a model finishes loading. This is expected, not a bug; a hint is shown in the UI when this applies. VRAM usage rises once you click Generate.
+> **Note:** WAN MoE and the dense 14B WAN checkpoint use `enable_model_cpu_offload()`, so the VRAM indicator may show mostly-free VRAM right after loading — usage rises once generation starts. This is expected behavior.
 
-**WAN 2.1 (I2V)** — Download in diffusers format and place in `models/wan_i2v/`. These use a different transformer architecture than T2V models and cannot be interchanged.
+**WAN 2.1 (I2V)** — Download in diffusers format and place in `models/wan_i2v/`. Uses a different transformer architecture than T2V models and cannot be interchanged.
 
 **WAN 2.1 (FLF2V)** — Download `Wan2.1-FLF2V-14B-720P-diffusers` and place in `models/wan_flf2v/`. 14B-only, ~84GB on disk, generates natively at 1280x720.
 

@@ -1,26 +1,4 @@
-"""
-wan_moe_pipeline.py
-WAN 2.2 T2V MoE (Mixture-of-Experts) generator.
-
-Wan2.2-T2V-A14B is the only 14B-class T2V checkpoint Wan-AI has released for
-2.2 — there is no dense 14B T2V model. It ships as a dual-expert MoE: a
-high-noise transformer and a low-noise transformer ("transformer_2"),
-switched during denoising at a fixed boundary_ratio. Both experts are ~14B
-params each but run sequentially (never simultaneously), so VRAM at inference
-is comparable to the existing single-expert 14B WAN models — the disk
-footprint is roughly double since both experts need their own weights.
-
-diffusers 0.39.0's WanPipeline natively supports this: __init__ accepts
-transformer, transformer_2, and boundary_ratio directly, and the pipeline's
-own denoising loop handles switching experts internally. No hand-written
-swap logic is needed here — this module only has to load and quantize both
-experts and construct the pipeline correctly.
-
-This is kept in its own file (rather than folded into video_pipeline.py)
-because the dual-expert loading logic is substantial enough to deserve
-separation — mirroring the precedent set by krea2_pipeline.py being split
-out from pipeline.py.
-"""
+"""WAN 2.2 T2V MoE generator — dual-expert (high-noise + low-noise transformer) checkpoint, switched during denoising by diffusers' WanPipeline at a fixed boundary_ratio."""
 
 import gc
 import json
@@ -38,12 +16,7 @@ from video_pipeline import VIDEO_SCHEDULER_MAP, WAN_FPS
 
 
 def _is_wan_moe_model(model_path):
-    """Check if a model directory contains a WAN T2V MoE pipeline.
-
-    MoE checkpoints are distinguished from a dense WAN checkpoint by having
-    both a `transformer` AND a `transformer_2` subfolder on disk — a dense
-    checkpoint only ever has `transformer`.
-    """
+    """Check if a model directory contains a WAN T2V MoE pipeline (has both `transformer` and `transformer_2` subfolders; a dense checkpoint has only `transformer`)."""
     index_file = model_path / "model_index.json"
     if not index_file.exists():
         return False
@@ -58,17 +31,9 @@ def _is_wan_moe_model(model_path):
 
 
 class WanMoEGenerator:
-    """WAN 2.2 T2V MoE generator (dual-expert, boundary-ratio switched).
+    """WAN 2.2 T2V MoE generator; constructs the standard WanPipeline with both `transformer` (high-noise) and `transformer_2` (low-noise), which diffusers switches between internally during denoising."""
 
-    Uses the standard WanPipeline (same class as base T2V) but constructed
-    with both `transformer` (high-noise expert) and `transformer_2`
-    (low-noise expert), plus `boundary_ratio`. diffusers handles the
-    expert switch internally during its denoising loop.
-    """
-
-    # Fraction of total timesteps at which diffusers switches from the
-    # high-noise expert (transformer) to the low-noise expert (transformer_2).
-    # This is the value Wan-AI trained the A14B checkpoint with.
+    # Fraction of total timesteps where diffusers switches from the high-noise to low-noise expert; the value Wan-AI trained A14B with.
     BOUNDARY_RATIO = 0.875
 
     def __init__(self):
@@ -81,13 +46,7 @@ class WanMoEGenerator:
         self._num_steps = 0
 
     def get_available_video_models(self):
-        """List WAN MoE models in models/wan_moe/ directory.
-
-        Named get_available_video_models() (rather than get_available_models(),
-        which WanI2VGenerator/WanFLF2VGenerator use) because WanMoEGenerator
-        is wired into the existing /api/video/* T2V endpoints alongside
-        VideoGenerator/CogVideoXGenerator, which both use this method name.
-        """
+        """List WAN MoE models in models/wan_moe/ directory; named to match VideoGenerator/CogVideoXGenerator since this is wired into the same /api/video/* T2V endpoints."""
         config.WAN_MOE_DIR.mkdir(parents=True, exist_ok=True)
         models = []
         for item in config.WAN_MOE_DIR.iterdir():
@@ -115,9 +74,7 @@ class WanMoEGenerator:
         if progress_callback:
             progress_callback(f"Loading WAN MoE: {model_name} (4-bit, dual expert)...")
 
-        # Both experts are ~14B params — quantize each from ~28GB to ~7GB so
-        # the pair fits comfortably within 24GB VRAM (they're never resident
-        # on GPU simultaneously thanks to enable_model_cpu_offload()).
+        # Quantizes each ~14B expert from ~28GB to ~7GB; the pair fits within 24GB VRAM since enable_model_cpu_offload() keeps them from being resident simultaneously.
         quant_config = BitsAndBytesConfig(
             load_in_4bit=True,
             bnb_4bit_compute_dtype=torch.bfloat16,
@@ -167,17 +124,13 @@ class WanMoEGenerator:
             local_files_only=True,
         )
 
-        # Sequential CPU offload: each component (including whichever expert
-        # is active) moves to GPU only when needed. The two experts never run
-        # simultaneously, so peak VRAM stays close to a single 14B model.
+        # Each component (including whichever expert is active) moves to GPU only when needed; the two experts never run simultaneously.
         self.pipe.enable_model_cpu_offload()
 
         if hasattr(self.pipe.vae, "enable_slicing"):
             self.pipe.vae.enable_slicing()
 
-        # Cache transformer key names for LoRA compatibility checks.
-        # Only the high-noise expert's keys are cached — see
-        # _check_lora_compatible() for why checking both experts is skipped.
+        # Only the high-noise expert's keys are cached — see _check_lora_compatible() for why checking both experts is skipped.
         self._transformer_keys = set(
             n for n, _ in self.pipe.transformer.named_parameters()
         )
@@ -187,20 +140,7 @@ class WanMoEGenerator:
             progress_callback(f"Ready — {model_name}")
 
     def _check_lora_compatible(self, lora_path: str) -> bool:
-        """Check if a LoRA file is compatible with the loaded MoE model.
-
-        MoE LoRA compatibility is genuinely ambiguous: a WAN LoRA trained for
-        a dense checkpoint may only target one of the two experts, both, or
-        neither, and there's no reliable way to tell from the file alone
-        which expert(s) it was trained against. Rather than over-engineer a
-        per-expert compatibility heuristic, this checks key overlap against
-        the high-noise expert's ("transformer") parameter names only — the
-        same approach the other WAN generators use for their single
-        transformer. This is best-effort: a LoRA that matches transformer_2
-        well but not transformer may be filtered out incorrectly, and vice
-        versa a LoRA could pass this check but apply cleanly to only one
-        expert at inference time.
-        """
+        """Check LoRA compatibility against the high-noise expert's keys only — per-expert compatibility is not reliably inferable from the file, so this is best-effort."""
         if self._transformer_keys is None:
             return False
 
@@ -235,11 +175,7 @@ class WanMoEGenerator:
         return ratio > 0.3
 
     def get_available_loras(self):
-        """List compatible LoRA files for the loaded MoE model.
-
-        Uses the shared WAN LoRA directory (loras/wan/) like the other WAN
-        generators — MoE doesn't get its own LoRA directory.
-        """
+        """List compatible LoRA files for the loaded MoE model, using the shared loras/wan/ directory (MoE has no LoRA directory of its own)."""
         lora_dir = config.VIDEO_ARCH_LORA_DIRS["WAN"]
         lora_dir.mkdir(parents=True, exist_ok=True)
         loras = []
@@ -250,19 +186,7 @@ class WanMoEGenerator:
         return sorted(loras)
 
     def load_loras(self, lora_list):
-        """Load and fuse one or more LoRAs.
-
-        NOTE: diffusers' load_lora_weights()/fuse_lora() apply to whichever
-        transformer(s) the LoRA's key names target. For a MoE pipeline with
-        both `transformer` and `transformer_2` present, a LoRA trained for a
-        single dense transformer will generally only match (and therefore
-        only affect) one of the two experts. This is accepted as a known
-        limitation rather than something this module tries to fix — see
-        _check_lora_compatible() for the related compatibility-check caveat.
-
-        Args:
-            lora_list: list of (path, weight) tuples.
-        """
+        """Load and fuse one or more LoRAs (lora_list: list of (path, weight) tuples) — a LoRA's key names determine which expert(s) it actually affects."""
         from pathlib import Path
         if self._active_loras:
             self.unload_loras()
@@ -327,12 +251,7 @@ class WanMoEGenerator:
             self._progress_callback(i + 1, self._num_steps)
         return callback_kwargs
 
-    # Resolution presets. Unlike the dedicated FLF2V checkpoint (720p-only)
-    # or the base WAN T2V/I2V models (480p-only in this app), Wan-AI's
-    # Wan2.2-T2V-A14B officially supports BOTH 480p and 720p natively. 720p
-    # is exposed as an opt-in choice since it needs meaningfully more VRAM
-    # than this app's usual 832x480 target — some users running this project
-    # may have more VRAM headroom than the 24GB RTX 4090 primary dev box.
+    # A14B supports both resolutions natively; 720p is opt-in since it needs more VRAM than this app's usual 832x480 target.
     RESOLUTIONS = {
         "480p": (832, 480),
         "720p": (1280, 720),
@@ -349,20 +268,7 @@ class WanMoEGenerator:
         scheduler_name: str = "UniPC",
         resolution: str = "480p",
     ):
-        """Run diffusion steps and return raw latents (no VAE decode).
-
-        Same signature as VideoGenerator.generate_latents() plus an added
-        `resolution` parameter — this is a plain T2V model (no source
-        image), so aside from that it falls through the generic dispatch
-        branch in video_chunker.generate_video_chunked() cleanly.
-
-        Args:
-            resolution: "480p" (832x480, default) or "720p" (1280x720).
-                Defaults to 480p for backward compatibility / VRAM safety —
-                720p is an explicit opt-in.
-
-        Returns latents tensor on success, or None if interrupted.
-        """
+        """Run diffusion steps and return raw latents tensor (no VAE decode), or None if interrupted. Same signature as VideoGenerator.generate_latents() plus `resolution` ("480p" default or "720p")."""
         self._interrupt = False
         self._num_steps = num_inference_steps
         self.set_scheduler(scheduler_name)
@@ -371,9 +277,6 @@ class WanMoEGenerator:
         if seed >= 0:
             generator = torch.Generator(device="cpu").manual_seed(seed)
 
-        # --- RESOLUTION ---
-        # Wan-AI's A14B checkpoint supports both 480p and 720p natively.
-        # Default stays 480p; 720p is opt-in via the `resolution` param.
         width, height = self.RESOLUTIONS.get(resolution, self.RESOLUTIONS["480p"])
 
         kwargs = dict(
@@ -396,21 +299,10 @@ class WanMoEGenerator:
             self._flush_vram()
             return None
 
-        # output.frames contains raw latents when output_type="latent"
         return output.frames
 
     def _offload_for_decode(self):
-        """Force BOTH experts off the GPU before VAE decode.
-
-        enable_model_cpu_offload() only moves a submodule to CPU when the
-        *next* submodule in its hook chain is invoked — nothing in the WAN
-        pipeline calls the VAE through that chain after the last diffusion
-        step, so whichever expert ran last would otherwise stay resident on
-        GPU through decode. This matters even more here than for FLF2V:
-        with two 14B experts in the hook chain instead of one, there's more
-        that could be left stranded on GPU. Move both transformers to CPU
-        explicitly and bring the (much smaller) VAE onto GPU.
-        """
+        """Explicitly move both experts to CPU and VAE to GPU — enable_model_cpu_offload()'s hook chain never invokes the VAE, so whichever expert ran last would otherwise stay resident through decode."""
         if self.pipe is None:
             return
         device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -424,11 +316,7 @@ class WanMoEGenerator:
             torch.cuda.empty_cache()
 
     def decode_latents(self, latents):
-        """Decode latents through the VAE and return a list of PIL frames.
-
-        Identical WAN VAE denormalization logic used by VideoGenerator /
-        WanI2VGenerator / WanFLF2VGenerator.
-        """
+        """Decode latents through the VAE and return a list of PIL frames (same WAN VAE denormalization as the other WAN generators)."""
         latents = latents.to(self.pipe.vae.dtype)
 
         latents_mean = (
@@ -464,7 +352,6 @@ class WanMoEGenerator:
         writer = imageio.get_writer(output_path, fps=fps, codec="libx264")
         for frame in frames:
             arr = np.asarray(frame)
-            # Convert float [0,1] to uint8 [0,255] if needed
             if arr.dtype != np.uint8:
                 arr = (np.clip(arr, 0, 1) * 255).astype(np.uint8)
             writer.append_data(arr)

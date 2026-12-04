@@ -33,25 +33,12 @@ ANIMATEDIFF_SCHEDULER_NAMES = list(ANIMATEDIFF_SCHEDULER_MAP.keys())
 ANIMATEDIFF_FPS = 12
 ANIMATEDIFF_MIN_FPS = 6
 
-# AnimateDiff was trained on 16-frame contexts. Going beyond 16 causes noise
-# because the positional embeddings at positions 16-31 were never trained.
-# Other tools (ComfyUI, A1111) enforce 16-frame context and use sliding window
-# overlap for longer videos.
+# Max context is 16 frames: the motion adapter's positional embeddings at positions 16-31 were never trained and produce noise.
 ANIMATEDIFF_MAX_CONTEXT = 16
 
 
 def estimate_animatediff_vram_gb(num_frames: int, width: int = 512, height: int = 512) -> float:
-    """Estimate peak VRAM usage in GB for AnimateDiff generation.
-
-    AnimateDiff uses an SD 1.5 UNet (~3.4 GB fp16) plus a motion adapter
-    (~0.4 GB) and SparseControlNet (~0.5 GB), all loaded on GPU.
-    The latent tensor scales with frame count, and the UNet processes all
-    frames in a batch.
-
-    Empirical baselines measured on an RTX 4090 at 512×512:
-      - Base (model weights): ~4.5 GB
-      - Per-frame overhead: ~0.12 GB (latents + UNet activations per frame)
-    """
+    """Estimate peak VRAM usage in GB for AnimateDiff generation (empirical RTX 4090 baseline at 512x512: UNet + motion adapter + SparseControlNet weights, plus per-frame latent/activation overhead)."""
     base_gb = 4.5
     per_frame_gb = 0.12
     peak_gb = base_gb + num_frames * per_frame_gb
@@ -59,15 +46,7 @@ def estimate_animatediff_vram_gb(num_frames: int, width: int = 512, height: int 
 
 
 class AnimateDiffGenerator:
-    """AnimateDiff image-to-video pipeline using SparseCtrl.
-
-    Directory layout expected under ``config.ANIMATEDIFF_DIR``::
-
-        models/animatediff/
-        ├── base_model/          # SD 1.5 diffusers model folder
-        ├── motion_adapter/      # MotionAdapter folder (e.g. v1-5-3)
-        └── sparsectrl/          # SparseControlNetModel folder
-    """
+    """AnimateDiff image-to-video pipeline using SparseCtrl. Expects config.ANIMATEDIFF_DIR to contain base_model/, motion_adapter/, and sparsectrl/ subfolders."""
 
     def __init__(self):
         self.pipe = None
@@ -89,7 +68,6 @@ class AnimateDiffGenerator:
         try:
             data = json.loads(index.read_text(encoding="utf-8"))
             class_name = data.get("_class_name", "")
-            # Must be a StableDiffusion pipeline but NOT XL and NOT Wan
             return (
                 "StableDiffusion" in class_name
                 and "XL" not in class_name
@@ -99,12 +77,7 @@ class AnimateDiffGenerator:
             return False
 
     def get_available_base_models(self):
-        """List SD 1.5 base models from both models/animatediff/ and models/.
-
-        Scans the dedicated animatediff folder first, then the main models
-        folder so users can reuse existing SD 1.5 models without copying them.
-        Models from the main folder are shown with a ``(shared)`` suffix.
-        """
+        """List SD 1.5 base models from models/animatediff/ first, then models/, so users can reuse existing SD 1.5 models without copying them."""
         seen = set()
         models = []
 
@@ -134,8 +107,6 @@ class AnimateDiffGenerator:
         for item in ad_dir.iterdir():
             if not item.is_dir():
                 continue
-            # Motion adapters have a diffusion_pytorch_model file but no model_index.json
-            # OR they have a model_index.json with MotionAdapter class
             index = item / "model_index.json"
             if index.exists():
                 try:
@@ -145,8 +116,7 @@ class AnimateDiffGenerator:
                         continue
                 except Exception:
                     pass
-            # Fallback: folder contains a config.json with MotionAdapter class
-            # but no model_index.json — common for HuggingFace MotionAdapter downloads
+            # Fallback for HuggingFace MotionAdapter downloads that ship config.json without model_index.json.
             config_file = item / "config.json"
             if config_file.exists() and not index.exists():
                 try:
@@ -199,19 +169,12 @@ class AnimateDiffGenerator:
         sparsectrl_name,
         progress_callback=None,
     ):
-        """Load the AnimateDiff SparseCtrl pipeline.
-
-        The base model is resolved from ``models/animatediff/`` first, then
-        falls back to the main ``models/`` folder so users can reuse existing
-        SD 1.5 models without copying.  Motion adapter and SparseControlNet
-        are always loaded from ``models/animatediff/``.
-        """
+        """Load the AnimateDiff SparseCtrl pipeline. Base model resolves from models/animatediff/ first, then models/; motion adapter and SparseControlNet always load from models/animatediff/."""
         if self.pipe is not None:
             self.unload_model()
 
         ad_dir = config.ANIMATEDIFF_DIR
 
-        # Resolve base model: check animatediff folder first, then SDXL/SD1.5 models
         base_path = ad_dir / base_model_name
         if not base_path.exists():
             base_path = config.ARCH_MODEL_DIRS["SDXL / SD 1.5"] / base_model_name
@@ -252,17 +215,14 @@ class AnimateDiffGenerator:
 
         self.pipe.to(config.DEVICE)
 
-        # Enable VAE slicing to reduce peak VRAM during decode
         if hasattr(self.pipe.vae, "enable_slicing"):
             self.pipe.vae.enable_slicing()
 
         if config.DEVICE == "cuda":
-            # xformers flash attention is incompatible with AnimateDiff's
-            # temporal attention patterns — use SDPA (PyTorch native) instead.
+            # xformers flash attention is incompatible with AnimateDiff's temporal attention patterns — use SDPA instead.
             from diffusers.models.attention_processor import AttnProcessor2_0
             self.pipe.unet.set_attn_processor(AttnProcessor2_0())
 
-        # Cache UNet keys for LoRA compatibility checks
         self._unet_keys = set(self.pipe.unet.state_dict().keys())
         self._model_name = base_model_name
 
@@ -369,8 +329,7 @@ class AnimateDiffGenerator:
         if entry is None:
             return
         cls, kwargs = entry
-        # AnimateDiff requires linear beta schedule — the base SD 1.5 model
-        # ships with scaled_linear which causes noise/artifacts in animations.
+        # linear beta schedule is required — base SD 1.5 models ship with scaled_linear, which causes noise/artifacts in animations.
         self.pipe.scheduler = cls.from_config(
             self.pipe.scheduler.config,
             beta_schedule="linear",
@@ -418,22 +377,15 @@ class AnimateDiffGenerator:
         seed: int = -1,
         scheduler_name: str = "DPM++ 2M Karras",
     ):
-        """Run diffusion steps and return raw latents (no VAE decode).
-
-        Returns latents tensor on success, or None if interrupted.
-        """
+        """Run diffusion steps and return raw latents tensor (no VAE decode), or None if interrupted."""
         self._interrupt = False
         self.set_scheduler(scheduler_name)
 
-        # Ensure source image is the right size for SD 1.5
         source_image = source_image.convert("RGB")
         w, h = source_image.size
-        # Round down to nearest multiple of 8
-        w = (w // 8) * 8
+        w = (w // 8) * 8  # round down to nearest multiple of 8
         h = (h // 8) * 8
-        # Clamp to reasonable range for SD 1.5
-        # SD 1.5 was trained at 512x512 — larger sizes cause massive slowdowns
-        # (768x768 is 2.25x more pixels = 2.25x slower per step)
+        # Clamp to SD 1.5's trained resolution — larger sizes cause large slowdowns (768x768 is 2.25x the pixels of 512x512).
         w = max(256, min(w, 512))
         h = max(256, min(h, 512))
         source_image = source_image.resize((w, h))

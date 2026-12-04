@@ -42,8 +42,7 @@ class Upscaler:
 
         model = ModelLoader().load_from_file(str(path))
         assert isinstance(model, ImageModelDescriptor)
-        # Load on CPU — moved to GPU per-tile in upscale() only if VRAM is available.
-        self._model = model.eval()
+        self._model = model.eval()  # stays on CPU; upscale() moves it to GPU only if VRAM allows
         self._model_name = name
 
     def unload(self):
@@ -59,8 +58,7 @@ class Upscaler:
         if not torch.cuda.is_available():
             return torch.device("cpu")
         free = torch.cuda.mem_get_info()[0]
-        # Need at least 2GB free to run upscaler tiles on GPU
-        if free > 2 * 1024**3:
+        if free > 2 * 1024**3:  # need at least 2GB free to run tiles on GPU
             return torch.device("cuda")
         return torch.device("cpu")
 
@@ -74,12 +72,9 @@ class Upscaler:
 
         img_array = np.array(image).astype(np.float32) / 255.0
         h, w, c = img_array.shape
-
-        # Detect upscale factor from model
         scale = model.scale
 
         with torch.inference_mode():
-            # If the image is small enough, process in one shot
             if h <= tile_size and w <= tile_size:
                 tensor = torch.from_numpy(img_array).permute(2, 0, 1).unsqueeze(0)
                 tensor = tensor.to(device=device, dtype=model.dtype)
@@ -98,8 +93,7 @@ class Upscaler:
 
             for y in range(0, h, step):
                 for x in range(0, w, step):
-                    # Clamp tile bounds to image edges
-                    y2 = min(y + tile_size, h)
+                    y2 = min(y + tile_size, h)  # clamp tile bounds to image edges
                     x2 = min(x + tile_size, w)
                     y1 = max(y2 - tile_size, 0)
                     x1 = max(x2 - tile_size, 0)
@@ -110,16 +104,13 @@ class Upscaler:
                     out_tile = model(tensor)
                     out_tile = out_tile.squeeze(0).clamp(0, 1).permute(1, 2, 0).cpu().numpy()
 
-                    # Place tile in output with 1.0 blending weight
                     oy1, ox1 = y1 * scale, x1 * scale
                     oy2, ox2 = y2 * scale, x2 * scale
                     result[oy1:oy2, ox1:ox2] += out_tile
                     weight_map[oy1:oy2, ox1:ox2] += 1.0
 
-        # Move model back to CPU to free VRAM
-        model.to("cpu")
+        model.to("cpu")  # free VRAM
 
-        # Average overlapping regions
-        result = np.where(weight_map > 0, result / weight_map, result)
+        result = np.where(weight_map > 0, result / weight_map, result)  # average overlapping regions
         result = (result * 255).clip(0, 255).astype(np.uint8)
         return Image.fromarray(result)

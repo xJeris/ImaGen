@@ -16,21 +16,10 @@ from safetensors import safe_open
 
 import config
 
-# Lazy import for I2V pipeline (avoid loading at startup)
+# Lazy import for I2V pipeline, avoids loading it at startup.
 WanImageToVideoPipeline = None
 
-def _can_torch_compile():
-    """Check if torch.compile with inductor backend is usable (requires Triton)."""
-    try:
-        import triton  # noqa: F401
-        return True
-    except ImportError:
-        return False
-
-
-# Schedulers compatible with WAN's flow-matching prediction type.
-# Each must be instantiated with the original scheduler's config to inherit
-# flow_shift, prediction_type, etc.
+# Each scheduler is instantiated via from_config() to inherit flow_shift/prediction_type from the original.
 VIDEO_SCHEDULER_MAP = {
     "UniPC": UniPCMultistepScheduler,
     "Euler": FlowMatchEulerDiscreteScheduler,
@@ -40,38 +29,14 @@ VIDEO_SCHEDULER_NAMES = list(VIDEO_SCHEDULER_MAP.keys())
 
 # Default FPS for WAN video export.
 WAN_FPS = 24
-MIN_FPS = 6
-MAX_FPS = 30
 
 
 def estimate_video_vram_gb(num_frames: int, width: int = 832, height: int = 480, is_lite: bool = True) -> float:
-    """Estimate peak VRAM usage in GB for a WAN video generation.
-
-    WAN's VAE compresses 8× spatially and 4× temporally. The dominant VRAM
-    consumers during diffusion are the latent tensor and the transformer
-    activations.  During VAE decode, the full-resolution frame tensor is the
-    bottleneck.
-
-    The estimates below are empirical baselines measured on an RTX 4090 at
-    832x480 with a linear per-frame overhead added, then scaled by pixel
-    area for other resolutions (e.g. 720p for WAN MoE). They are
-    *approximations* — actual usage can vary with scheduler, guidance
-    scale, and CUDA allocator fragmentation.
-    """
-    # Scale factor relative to the 832x480 baseline these constants were
-    # measured at. Latent tensor size and VAE decode activations both scale
-    # roughly linearly with pixel count (spatial compression ratio is
-    # fixed), so this directly multiplies the per-frame terms below.
-    # 1280x720 → ratio ≈ 2.5x the pixels of 832x480.
+    """Estimate peak VRAM usage in GB for a WAN video generation (empirical RTX 4090 approximation, scaled by pixel area for non-832x480 resolutions)."""
     baseline_pixels = 832 * 480
     res_scale = (width * height) / baseline_pixels
 
-    # --- Diffusion pass (transformer) ---
-    # Base VRAM: model weights + text encoder + scheduler state on GPU.
-    #   1.3B bf16 ≈ 5.0 GB,  14B 4-bit + CPU offload ≈ 7.0 GB
-    # Per-frame overhead: latent tensor scales with temporal frames (4x compressed)
-    #   at 832x480 in bf16: each video frame ≈ 0.02 GB in latent space plus
-    #   transformer activation overhead. Scaled by res_scale for other resolutions.
+    # Base VRAM is model weights + text encoder + scheduler state; per-frame is the latent tensor + transformer activations.
     if is_lite:
         base_gb = 5.0
         per_frame_gb = 0.025 * res_scale
@@ -81,18 +46,10 @@ def estimate_video_vram_gb(num_frames: int, width: int = 832, height: int = 480,
 
     diffusion_gb = base_gb + num_frames * per_frame_gb
 
-    # --- VAE decode pass ---
-    # With chunked decode (8 latent frames per batch) + VAE slicing,
-    # peak VRAM is bounded by a single batch, not total frame count.
-    # Base ~2.0 GB for VAE weights + one decode batch, scaled by resolution
-    # since the decoded frame tensor is the dominant cost here.
-    # Per-frame scaling is minimal since we decode in fixed-size chunks.
+    # Chunked decode bounds peak VRAM to one batch rather than total frame count.
     vae_decode_gb = 2.0 * max(res_scale, 1.0) + num_frames * 0.015 * res_scale
 
-    # For 1.3B everything is on GPU so diffusion + VAE overlap a bit;
-    # peak ≈ max(diffusion, model_base + vae_decode).
-    # For 14B with CPU offload the transformer is offloaded before VAE
-    # runs, so peak ≈ max(diffusion, vae_decode + ~1 GB scheduler state).
+    # 1.3B keeps everything on GPU so diffusion/VAE overlap; 14B offloads the transformer before VAE decode runs.
     if is_lite:
         peak_gb = max(diffusion_gb, base_gb + vae_decode_gb)
     else:
@@ -171,9 +128,7 @@ class VideoGenerator:
             progress_callback(f"Loading {model_name} ({mode_text})...")
 
         if is_lite:
-            # --- 1.3B LITE PATH ---
-            # Small enough to fit entirely on GPU in bfloat16 (~5GB VRAM).
-            # bfloat16 avoids float16 precision issues with WAN's 3D convolutions on Windows.
+            # 1.3B fits entirely on GPU in bfloat16 (~5GB); bfloat16 avoids fp16 precision issues with WAN's 3D convolutions on Windows.
             self.pipe = WanPipeline.from_pretrained(
                 str(local_path),
                 torch_dtype=torch.bfloat16,
@@ -182,11 +137,7 @@ class VideoGenerator:
             self.pipe.to(config.DEVICE)
 
         else:
-            # --- 14B FULL PATH (4-bit NF4 quantization) ---
-            # Quantize the transformer from ~28GB to ~7GB so it fits within 24GB VRAM.
-            # Use enable_model_cpu_offload() so diffusers automatically moves each
-            # component to GPU only when needed — the transformer gets offloaded
-            # before VAE decode runs, freeing VRAM for decoding.
+            # 14B: 4-bit NF4 quantization brings the transformer from ~28GB to ~7GB so it fits within 24GB VRAM.
             quant_config = BitsAndBytesConfig(
                 load_in_4bit=True,
                 bnb_4bit_compute_dtype=torch.bfloat16,
@@ -216,20 +167,13 @@ class VideoGenerator:
                 torch_dtype=torch.bfloat16,
                 local_files_only=True,
             )
-            # Sequential CPU offload: each component moves to GPU only when active.
-            # With 4-bit quantization, diffusion steps are still fast (~7GB on GPU),
-            # and the transformer is offloaded before VAE decode so decode doesn't OOM.
+            # Moves each component to GPU only when active; transformer offloads before VAE decode so decode doesn't OOM.
             self.pipe.enable_model_cpu_offload()
 
-        # Enable VAE slicing if supported (reduces peak VRAM during decode).
         if hasattr(self.pipe.vae, "enable_slicing"):
             self.pipe.vae.enable_slicing()
 
-        # NOTE: torch.compile is intentionally disabled for video generation.
-        # Even in "default" mode, the inductor backend allocates significant extra
-        # VRAM for intermediate buffers during compilation and execution, which risks
-        # OOM on 24GB cards where the model + latents already use most of the budget.
-        # The speed gain (~15-30%) is not worth the stability risk.
+        # torch.compile is disabled for video: inductor's extra VRAM for compilation buffers risks OOM on 24GB cards.
 
         # Cache transformer key names for LoRA compatibility checks.
         self._transformer_keys = set(
@@ -287,11 +231,7 @@ class VideoGenerator:
         return sorted(loras)
 
     def load_loras(self, lora_list):
-        """Load and fuse one or more LoRAs.
-
-        Args:
-            lora_list: list of (path, weight) tuples.
-        """
+        """Load and fuse one or more LoRAs (lora_list: list of (path, weight) tuples)."""
         from pathlib import Path
         if self._active_loras:
             self.unload_loras()
@@ -323,14 +263,12 @@ class VideoGenerator:
             self._active_loras = []
 
     def set_scheduler(self, scheduler_name: str):
-        """Switch the pipeline's scheduler by name."""
+        """Switch the pipeline's scheduler by name, suppressing warnings about keys unused by the new scheduler."""
         if self.pipe is None:
             return
         cls = VIDEO_SCHEDULER_MAP.get(scheduler_name)
         if cls is None:
             return
-        # from_config inherits flow_shift, prediction_type, etc. from the original.
-        # Suppress warnings about unused keys (e.g. UniPC keys when switching to Euler).
         with warnings.catch_warnings():
             warnings.filterwarnings("ignore", message=".*not expected.*")
             self.pipe.scheduler = cls.from_config(self.pipe.scheduler.config)
@@ -366,10 +304,7 @@ class VideoGenerator:
         seed: int = -1,
         scheduler_name: str = "UniPC",
     ):
-        """Run diffusion steps and return raw latents (no VAE decode).
-
-        Returns latents tensor on success, or None if interrupted.
-        """
+        """Run diffusion steps and return raw latents tensor (no VAE decode), or None if interrupted."""
         self._interrupt = False
         self.set_scheduler(scheduler_name)
 
@@ -377,9 +312,7 @@ class VideoGenerator:
         if seed >= 0:
             generator = torch.Generator(device="cpu").manual_seed(seed)
 
-        # --- RESOLUTION ---
-        # Use 480p for both models to keep VRAM within 24GB.
-        # 14B *can* do 720p but the VAE decode often OOMs at 24GB.
+        # 480p for both models to keep VRAM within 24GB — 14B can do 720p but VAE decode often OOMs at 24GB.
         width, height = 832, 480
 
         kwargs = dict(
@@ -467,12 +400,7 @@ def _is_wan_i2v_model(model_path):
 
 
 class WanI2VGenerator:
-    """WAN Image-to-Video generator.
-
-    Uses WanImageToVideoPipeline which requires a different transformer
-    architecture (Wan I2V blocks) plus CLIP image encoder. This is a
-    separate model from the WAN T2V model.
-    """
+    """WAN Image-to-Video generator; uses WanImageToVideoPipeline, a separate model from WAN T2V (different transformer + CLIP image encoder)."""
 
     def __init__(self):
         self.pipe = None
@@ -515,8 +443,6 @@ class WanI2VGenerator:
         if progress_callback:
             progress_callback(f"Loading WAN I2V: {model_name}...")
 
-        # WAN I2V models are large (~14B params). Use 4-bit quantization
-        # like the WAN T2V 14B path.
         quant_config = BitsAndBytesConfig(
             load_in_4bit=True,
             bnb_4bit_compute_dtype=torch.bfloat16,
@@ -524,10 +450,8 @@ class WanI2VGenerator:
             bnb_4bit_use_double_quant=True,
         )
 
-        # Check if transformer subfolder exists to decide quantization path
         transformer_dir = local_path / "transformer"
         if transformer_dir.exists():
-            # Load transformer with 4-bit quantization
             from diffusers import WanTransformer3DModel as _Tx
             transformer = _Tx.from_pretrained(
                 str(local_path),
@@ -552,7 +476,6 @@ class WanI2VGenerator:
                 local_files_only=True,
             )
         else:
-            # Load full pipeline (smaller models or pre-quantized)
             self.pipe = WanImageToVideoPipeline.from_pretrained(
                 str(local_path),
                 torch_dtype=torch.bfloat16,
@@ -567,7 +490,6 @@ class WanI2VGenerator:
         if hasattr(self.pipe.vae, "enable_slicing"):
             self.pipe.vae.enable_slicing()
 
-        # Cache transformer key names for LoRA compatibility checks
         self._transformer_keys = set(
             n for n, _ in self.pipe.transformer.named_parameters()
         )
@@ -657,10 +579,7 @@ class WanI2VGenerator:
         seed: int = -1,
         scheduler_name: str = "UniPC",
     ):
-        """Run I2V diffusion and return raw latents.
-
-        Returns latents tensor on success, or None if interrupted.
-        """
+        """Run I2V diffusion and return raw latents tensor, or None if interrupted."""
         self._interrupt = False
         self.set_scheduler(scheduler_name)
 
@@ -745,21 +664,14 @@ def _is_wan_flf2v_model(model_path):
     try:
         data = json.loads(index_file.read_text(encoding="utf-8"))
         class_name = data.get("_class_name", "")
-        # Wan2.1-FLF2V checkpoints ship with the same WanImageToVideoPipeline
-        # class as I2V; the model weights themselves are FLF2V-trained
-        # (accept a `last_image` conditioning input at inference time).
+        # FLF2V checkpoints ship under the same WanImageToVideoPipeline class as I2V; weights are FLF2V-trained to accept `last_image`.
         return "WanImageToVideo" in class_name
     except Exception:
         return False
 
 
 class WanFLF2VGenerator:
-    """WAN First-Last-Frame-to-Video generator.
-
-    Uses WanImageToVideoPipeline (same pipeline class as I2V) with both
-    `image` and `last_image` passed at inference time. Requires a
-    dedicated Wan2.1-FLF2V-14B checkpoint — there is no 1.3B variant.
-    """
+    """WAN First-Last-Frame-to-Video generator; uses WanImageToVideoPipeline with both `image` and `last_image` passed at inference time. 14B-only, no 1.3B variant."""
 
     def __init__(self):
         self.pipe = None
@@ -804,7 +716,7 @@ class WanFLF2VGenerator:
         if progress_callback:
             progress_callback(f"Loading WAN FLF2V: {model_name}...")
 
-        # Wan2.1-FLF2V-14B is 14B-only (no lite variant) — always quantize.
+        # No lite variant exists for FLF2V — always quantize.
         quant_config = BitsAndBytesConfig(
             load_in_4bit=True,
             bnb_4bit_compute_dtype=torch.bfloat16,
@@ -944,14 +856,7 @@ class WanFLF2VGenerator:
         seed: int = -1,
         scheduler_name: str = "UniPC",
     ):
-        """Run FLF2V diffusion and return raw latents.
-
-        Args:
-            source_image: PIL image for the first frame.
-            last_image: PIL image for the last frame.
-
-        Returns latents tensor on success, or None if interrupted.
-        """
+        """Run FLF2V diffusion (source_image = first frame, last_image = last frame) and return raw latents, or None if interrupted."""
         self._interrupt = False
         self._num_steps = num_inference_steps
         self.set_scheduler(scheduler_name)
@@ -960,11 +865,7 @@ class WanFLF2VGenerator:
         if seed >= 0:
             generator = torch.Generator(device="cpu").manual_seed(seed)
 
-        # The only released FLF2V checkpoint (Wan2.1-FLF2V-14B-720P) is
-        # trained specifically at 720p — unlike T2V/I2V there is no 480p
-        # variant, so we generate natively at 1280x720 rather than the
-        # 832x480 used elsewhere. This is heavier on VRAM during VAE
-        # decode; vae_batch_frames should stay conservative (8 or lower).
+        # The only released FLF2V checkpoint is 720p-trained (no 480p variant) — generate natively at 1280x720.
         width, height = 1280, 720
 
         kwargs = dict(
@@ -992,15 +893,7 @@ class WanFLF2VGenerator:
         return output.frames
 
     def _offload_for_decode(self):
-        """Force the transformer off the GPU before VAE decode.
-
-        enable_model_cpu_offload() only moves a submodule to CPU when the
-        *next* submodule in its hook chain is invoked — nothing in the WAN
-        pipeline calls the VAE through that chain after the last diffusion
-        step, so the 14B transformer is left resident on GPU (and at 720p
-        resolution there is no VRAM headroom left for decode). Move it to
-        CPU and bring the (much smaller) VAE onto GPU explicitly.
-        """
+        """Explicitly move the transformer to CPU and VAE to GPU — enable_model_cpu_offload()'s hook chain never invokes the VAE, so it wouldn't otherwise free GPU memory before decode."""
         if self.pipe is None:
             return
         device = "cuda" if torch.cuda.is_available() else "cpu"

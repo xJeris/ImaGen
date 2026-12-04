@@ -47,7 +47,6 @@ class TrainingImageDataset(Dataset):
 
 class LoRATrainer:
     def __init__(self, pipeline):
-        """Initialize with a loaded ImageGenerator pipeline."""
         self.pipe = pipeline.pipe
         self.device = config.DEVICE
         self.dtype = config.DTYPE
@@ -70,10 +69,7 @@ class LoRATrainer:
         rank: int = config.LORA_RANK,
         progress_callback=None,
     ) -> str:
-        """Train a LoRA on images in the given directory.
-
-        Returns the path to the saved LoRA file.
-        """
+        """Train a LoRA on images in the given directory. Returns the path to the saved LoRA file."""
         self._interrupted = False
 
         if self.pipe is None:
@@ -81,7 +77,6 @@ class LoRATrainer:
         if not hasattr(self.pipe, 'text_encoder_2'):
             raise ValueError("LoRA training requires an SDXL model. SD 1.5 is not supported.")
 
-        # Prepare dataset
         dataset = TrainingImageDataset(image_dir)
         if len(dataset) == 0:
             raise ValueError(f"No images found in {image_dir}")
@@ -95,7 +90,6 @@ class LoRATrainer:
         if progress_callback:
             progress_callback(f"Found {len(dataset)} images. Preparing LoRA training...")
 
-        # Configure LoRA on the U-Net
         lora_config = LoraConfig(
             r=rank,
             lora_alpha=rank,
@@ -107,11 +101,8 @@ class LoRATrainer:
         unet.requires_grad_(False)
         unet = get_peft_model(unet, lora_config)
         unet.train()
+        unet.enable_gradient_checkpointing()  # save memory
 
-        # Enable gradient checkpointing to save memory
-        unet.enable_gradient_checkpointing()
-
-        # Freeze VAE and text encoders
         vae = self.pipe.vae
         text_encoder = self.pipe.text_encoder
         text_encoder_2 = self.pipe.text_encoder_2
@@ -124,11 +115,9 @@ class LoRATrainer:
 
         noise_scheduler = self.pipe.scheduler
 
-        # Optimizer — only LoRA params
-        trainable_params = [p for p in unet.parameters() if p.requires_grad]
+        trainable_params = [p for p in unet.parameters() if p.requires_grad]  # LoRA params only
         optimizer = torch.optim.AdamW(trainable_params, lr=learning_rate)
 
-        # Training loop
         step = 0
         log_lines = []
         while step < steps:
@@ -140,12 +129,10 @@ class LoRATrainer:
 
                 images = images.to(self.device, dtype=self.dtype)
 
-                # Encode images to latent space (cast to VAE dtype in case of mismatch)
                 with torch.no_grad():
                     latents = vae.encode(images.to(dtype=vae.dtype)).latent_dist.sample()
                     latents = (latents * vae.config.scaling_factor).to(self.dtype)
 
-                # Add noise at random timestep
                 noise = torch.randn_like(latents)
                 timesteps = torch.randint(
                     0, noise_scheduler.config.num_train_timesteps,
@@ -153,8 +140,7 @@ class LoRATrainer:
                 ).long()
                 noisy_latents = noise_scheduler.add_noise(latents, noise, timesteps)
 
-                # Encode captions with both text encoders (SDXL dual encoder)
-                with torch.no_grad():
+                with torch.no_grad():  # encode captions with both SDXL text encoders
                     tokens_1 = tokenizer(
                         captions, padding="max_length",
                         max_length=tokenizer.model_max_length,
@@ -176,8 +162,7 @@ class LoRATrainer:
                         [encoder_hidden_states_1, encoder_hidden_states_2], dim=-1
                     )
 
-                # SDXL requires add_time_ids
-                add_time_ids = torch.tensor(
+                add_time_ids = torch.tensor(  # SDXL requires add_time_ids
                     [[config.DEFAULT_HEIGHT, config.DEFAULT_WIDTH,
                       0, 0,
                       config.DEFAULT_HEIGHT, config.DEFAULT_WIDTH]],
@@ -189,7 +174,6 @@ class LoRATrainer:
                     "time_ids": add_time_ids,
                 }
 
-                # Predict noise
                 noise_pred = unet(
                     noisy_latents,
                     timesteps,
@@ -197,7 +181,6 @@ class LoRATrainer:
                     added_cond_kwargs=added_cond_kwargs,
                 ).sample
 
-                # Loss
                 loss = F.mse_loss(noise_pred.float(), noise.float(), reduction="mean")
                 loss.backward()
                 optimizer.step()
@@ -210,7 +193,6 @@ class LoRATrainer:
                     if progress_callback:
                         progress_callback("\n".join(log_lines))
 
-        # Save LoRA weights as a single .safetensors file
         lora_dir = config.ARCH_LORA_DIRS["SDXL / SD 1.5"]
         lora_dir.mkdir(parents=True, exist_ok=True)
         save_name = output_name if output_name.endswith(".safetensors") else f"{output_name}.safetensors"
@@ -220,8 +202,7 @@ class LoRATrainer:
         lora_state = get_peft_model_state_dict(unet)
         save_file(lora_state, str(save_path))
 
-        # Restore U-Net to non-PEFT state for continued inference
-        self.pipe.unet = unet.merge_and_unload()
+        self.pipe.unet = unet.merge_and_unload()  # restore non-PEFT unet for continued inference
         self.pipe.unet.requires_grad_(False)
         self.pipe.unet.eval()
 

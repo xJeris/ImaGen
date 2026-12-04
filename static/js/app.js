@@ -1,8 +1,4 @@
-/**
- * ImaGen v2.0 — Main UI Logic
- *
- * Handles tab switching, form state, generation calls, and result display.
- */
+// ImaGen main UI logic — tab switching, form state, generation calls, result display.
 
 // ── DOM references ──────────────────────────────────────────
 
@@ -508,8 +504,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
   }
 
-  // Wire WAN MoE resolution selector (480p/720p) — only meaningful when
-  // "WAN MoE" is the active video architecture.
+  // Wire WAN MoE resolution selector (480p/720p) — only meaningful when "WAN MoE" is active
   const moeResolutionSelect = $('#moe-resolution-select');
   if (moeResolutionSelect) {
     moeResolutionSelect.addEventListener('change', () => {
@@ -946,8 +941,7 @@ function applyCivitaiEnabled(enabled) {
   const browserSidebar = $('#sidebar-browser');
   if (browserSidebar) {
     const sections = browserSidebar.querySelectorAll('.sidebar-section');
-    // Section 0 = search, Section 1 = selected model detail — hide both when disabled
-    // Section 2 = CivitAI Settings — always visible
+    // Hide all but the last section (CivitAI Settings, always visible) when disabled
     for (let i = 0; i < sections.length - 1; i++) {
       sections[i].style.display = enabled ? '' : 'none';
     }
@@ -1134,8 +1128,7 @@ function setSeedDisplay(seed) {
   }
 }
 
-// ── Model busy lock ─────────────────────────────────────────
-// Disables all generate/train buttons while switching architecture or loading a model.
+// ── Model busy lock — disables all generate/train buttons while switching arch or loading a model ──
 
 const _allGenButtons = [
   '#btn-generate', '#btn-generate-i2i', '#btn-generate-inpaint', '#btn-generate-controlnet',
@@ -2394,10 +2387,7 @@ function applyVideoDefaults(defaults) {
   }
 }
 
-// Resolution is only a meaningful choice for WAN MoE — other video
-// architectures stay fixed at their own hardcoded resolution. Returns
-// "480p" for any arch other than WAN MoE (default/safe), or the selected
-// value when WAN MoE is active.
+// Resolution is only a meaningful choice for WAN MoE — other architectures stay at their fixed resolution
 function getMoeResolution() {
   const videoArchSel = $('#video-arch-select');
   if (!videoArchSel || videoArchSel.value !== 'WAN MoE') return '480p';
@@ -2413,12 +2403,7 @@ function updateMoeResolutionDisplay() {
   updateVideoOffloadHint();
 }
 
-// WAN MoE (and the dense 14B WAN checkpoint) use enable_model_cpu_offload(),
-// which keeps weights on CPU between calls and only moves them to GPU
-// during an actual generate() call. This means the global VRAM display can
-// show a low/idle reading right after a model finishes loading, which can
-// look like loading silently failed even though it succeeded correctly —
-// clarify that here rather than changing the (accurate) VRAM number itself.
+// WAN MoE and the dense 14B WAN checkpoint use CPU offload, so VRAM reads low/idle right after load until generate() actually runs
 function updateVideoOffloadHint() {
   const hint = $('#video-offload-hint');
   if (!hint) return;
@@ -2702,12 +2687,10 @@ async function loadI2VModelList() {
   try {
     const data = await API.getI2VModels();
     const modelSel = $('#i2v-model-select');
-    const modelGroup = $('#i2v-model-group');
     if (modelSel && data.wan_i2v_models) {
       populateSelect('#i2v-model-select', data.wan_i2v_models, '(none)');
     }
-    // Show WAN I2V model selector only when WAN is active video arch
-    // (CogVideoX reuses T2V model)
+    // Show WAN I2V model selector only when WAN is active (CogVideoX reuses the T2V model)
     updateI2VArchDisplay();
   } catch (e) {
     // Not critical
@@ -2717,7 +2700,6 @@ async function loadI2VModelList() {
 function updateI2VArchDisplay() {
   const archDisplay = $('#i2v-arch-display');
   const modelGroup = $('#i2v-model-group');
-  // Read the video arch from the video architecture dropdown
   const videoArchSel = $('#video-arch-select');
   const arch = videoArchSel ? videoArchSel.value : 'WAN';
   if (archDisplay) archDisplay.textContent = arch;
@@ -3323,7 +3305,6 @@ function updateTrainingProgress(pct, text) {
   if (tpText) tpText.textContent = text;
 }
 
-
 // ══════════════════════════════════════════════════════════════
 // PROMPT PROFILES
 // ══════════════════════════════════════════════════════════════
@@ -3562,9 +3543,7 @@ document.addEventListener('DOMContentLoaded', () => {
     { id: 'anim-negative-prompt', mode: 'video' },
   ];
 
-  // Map positive prompt IDs → their paired description textarea IDs.
-  // Description text is appended to the positive prompt at generation time,
-  // so both must be counted together for an accurate token total.
+  // Positive prompt ID → paired description textarea ID (description text is appended to the prompt at generation time, so both count together)
   const DESCRIPTION_PAIRS = {
     'positive-prompt': 'description-prompt',
     'i2i-positive-prompt': 'i2i-description-prompt',
@@ -3638,8 +3617,7 @@ document.addEventListener('DOMContentLoaded', () => {
         el.addEventListener('input', () => debouncedTokenCount(id, mode));
       }
     });
-    // Also listen on description textareas — typing there should recount
-    // the paired positive prompt badge
+    // Also listen on description textareas — typing there recounts the paired positive prompt badge
     Object.entries(DESCRIPTION_PAIRS).forEach(([posId, descId]) => {
       const descEl = document.getElementById(descId);
       if (descEl) {

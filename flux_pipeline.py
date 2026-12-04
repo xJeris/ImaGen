@@ -1,12 +1,4 @@
-"""Flux pipeline — transformer-based architecture (Black Forest Labs).
-
-Flux uses a flow-matching transformer instead of a UNet, T5 + CLIP text
-encoders, and does NOT support negative prompts or Compel prompt weighting.
-The [token:weight] syntax will be silently ignored.
-
-Implements the same interface as ImageGenerator in pipeline.py so server.py
-can swap between architectures transparently.
-"""
+"""Flux pipeline — flow-matching transformer architecture (Black Forest Labs), T5 + CLIP encoders; no negative prompts or Compel prompt weighting."""
 
 import gc
 import warnings
@@ -30,14 +22,14 @@ SCHEDULER_NAMES = list(SCHEDULERS.keys())
 
 _MODEL_DIR = config.ARCH_MODEL_DIRS["Flux"]
 _LORA_DIR = config.ARCH_LORA_DIRS["Flux"]
-_CONFIG_DIR = _MODEL_DIR / "_config"  # bundled Flux config files for offline single-file loading
-_ENCODERS_DIR = _MODEL_DIR / "_encoders"  # cached text encoders (auto-downloaded on first use)
+_CONFIG_DIR = _MODEL_DIR / "_config"
+_ENCODERS_DIR = _MODEL_DIR / "_encoders"
 
 # Non-gated HuggingFace repos for the text encoders
 _CLIP_REPO = "openai/clip-vit-large-patch14"
 _T5_REPO = "comfyanonymous/flux_text_encoders"
-_T5_FILENAME = "t5xxl_fp8_e4m3fn.safetensors"  # kept as fallback reference
-_T5_PRETRAINED_REPO = "google/t5-v1_1-xxl"  # for NF4 quantized loading
+_T5_FILENAME = "t5xxl_fp8_e4m3fn.safetensors"
+_T5_PRETRAINED_REPO = "google/t5-v1_1-xxl"
 
 
 def _load_clip_encoder(progress_callback=None):
@@ -46,14 +38,12 @@ def _load_clip_encoder(progress_callback=None):
 
     clip_dir = _ENCODERS_DIR / "clip"
     if clip_dir.exists() and any(clip_dir.iterdir()):
-        # Already cached locally
         if progress_callback:
             progress_callback("Loading CLIP text encoder (cached)...")
         return CLIPTextModel.from_pretrained(
             str(clip_dir), torch_dtype=config.DTYPE, local_files_only=True,
         )
 
-    # Download from non-gated repo and cache locally
     if progress_callback:
         progress_callback(f"Downloading CLIP text encoder from {_CLIP_REPO} (first time only)...")
     clip_dir.mkdir(parents=True, exist_ok=True)
@@ -124,12 +114,7 @@ def _load_t5_tokenizer(progress_callback=None):
 
 
 def _load_t5_encoder(progress_callback=None):
-    """Load the T5-XXL text encoder from the fp8 single file (~4.9 GB download).
-
-    Downloads the fp8 version from comfyanonymous/flux_text_encoders on first
-    use. Weights are loaded as fp8 then cast to bfloat16 (wider exponent
-    range than fp16 prevents overflow/NaN from fp8 conversion).
-    """
+    """Load the T5-XXL text encoder from the fp8 single file (~4.9 GB download), cast to bfloat16."""
     from transformers import T5EncoderModel, T5Config
     from safetensors.torch import load_file
 
@@ -137,7 +122,6 @@ def _load_t5_encoder(progress_callback=None):
     t5_dir.mkdir(parents=True, exist_ok=True)
     raw_file = t5_dir / _T5_FILENAME
 
-    # Download if not present
     if not raw_file.exists():
         if progress_callback:
             progress_callback("Downloading T5-XXL text encoder fp8 (~4.9 GB, first time only)...")
@@ -156,20 +140,18 @@ def _load_t5_encoder(progress_callback=None):
                 f"  {raw_file}\n"
                 f"This is a ~4.9 GB fp8 safetensors file of the T5-XXL encoder."
             ) from e
-        # Clean up .cache dir left by hf_hub_download
         _cache_dir = t5_dir / ".cache"
         if _cache_dir.exists():
             import shutil
             shutil.rmtree(_cache_dir, ignore_errors=True)
 
-    # Build model skeleton and load fp8 weights, cast to bf16
     if progress_callback:
         progress_callback("Loading T5-XXL text encoder...")
     t5_cfg = T5Config.from_pretrained(str(_CONFIG_DIR / "text_encoder_2"))
     model = T5EncoderModel(t5_cfg)
 
     state_dict = load_file(str(raw_file))
-    # Cast fp8 weights to bf16 before loading to avoid NaN from fp8→fp32 conversion
+    # Cast fp8 to bf16 before loading — bf16's wider exponent range avoids NaN from fp8 conversion
     for k in state_dict:
         if state_dict[k].is_floating_point():
             state_dict[k] = state_dict[k].to(torch.bfloat16)
@@ -180,12 +162,7 @@ def _load_t5_encoder(progress_callback=None):
 
 
 def _load_single_file_components(checkpoint_path, progress_callback=None):
-    """Load transformer (NF4) and VAE from a single-file Flux checkpoint.
-
-    Loads the checkpoint once, splits it into transformer and VAE keys,
-    builds the NF4-quantized transformer and bf16 VAE, then returns both.
-    This avoids from_single_file re-reading the 12 GB file.
-    """
+    """Load transformer (NF4) and VAE from a single-file Flux checkpoint in one pass, avoiding from_single_file re-reading the 12 GB file twice."""
     from safetensors.torch import load_file
     from diffusers import AutoencoderKL
     from diffusers.loaders.single_file_utils import (
@@ -196,18 +173,15 @@ def _load_single_file_components(checkpoint_path, progress_callback=None):
     from accelerate.utils import set_module_tensor_to_device
     from bitsandbytes.nn import Linear4bit
 
-    # 1. Load the full checkpoint once
     if progress_callback:
         progress_callback("Loading checkpoint...")
     raw_sd = load_file(str(checkpoint_path))
 
-    # Split into transformer and VAE keys
     vae_keys = {k: v for k, v in raw_sd.items() if k.startswith("vae.")}
     transformer_keys = {k: v for k, v in raw_sd.items() if not k.startswith("vae.")}
     del raw_sd
     gc.collect()
 
-    # --- Build NF4 transformer ---
     if progress_callback:
         progress_callback("Building NF4 transformer...")
 
@@ -220,8 +194,7 @@ def _load_single_file_components(checkpoint_path, progress_callback=None):
     del transformer_keys
     gc.collect()
 
-    # Replace Linear layers with NF4, skipping precision-sensitive top-level
-    # modules (embedding projections, conditioning MLPs, final output).
+    # Skip top-level embedding/conditioning/output modules — precision-sensitive, left unquantized
     _SKIP_TOP_LEVEL = {
         "proj_out", "x_embedder", "context_embedder",
         "time_text_embed", "norm_out",
@@ -243,7 +216,6 @@ def _load_single_file_components(checkpoint_path, progress_callback=None):
 
     _replace_linear_with_nf4(transformer)
 
-    # Cast weights to bf16 and load into quantized model on GPU
     for k in converted:
         if converted[k].is_floating_point():
             converted[k] = converted[k].to(torch.bfloat16)
@@ -255,7 +227,6 @@ def _load_single_file_components(checkpoint_path, progress_callback=None):
     del converted
     gc.collect()
 
-    # --- Build VAE ---
     if progress_callback:
         progress_callback("Loading VAE...")
 
@@ -275,7 +246,7 @@ class FluxGenerator:
     def __init__(self):
         self.pipe = None
         self.img2img_pipe = None
-        self.inpaint_pipe = None  # kept for interface compat
+        self.inpaint_pipe = None
         self._active_loras = []
         self._model_type = "flux"
         self._model_name = None
@@ -299,7 +270,7 @@ class FluxGenerator:
         models = []
         for item in _MODEL_DIR.iterdir():
             if item.name.startswith("_"):
-                continue  # skip internal dirs like _config, _encoders
+                continue
             if item.is_dir() and (item / "model_index.json").exists():
                 models.append(item.name)
             elif item.is_file() and item.suffix in (".safetensors", ".ckpt"):
@@ -315,19 +286,15 @@ class FluxGenerator:
         return sorted(loras)
 
     def needs_encoder_download(self, model_name):
-        """Check if loading this model will require downloading components.
-
-        Returns a description string if downloads are needed, or None if
-        everything is cached locally.
-        """
+        """Return a description string if loading this model requires downloading components, else None."""
         local_path = _MODEL_DIR / model_name
         if not local_path.is_file():
-            return None  # diffusers directory — fully self-contained
+            return None
 
         clip_cached = (_ENCODERS_DIR / "clip").exists() and any((_ENCODERS_DIR / "clip").iterdir())
         t5_cached = (_ENCODERS_DIR / "t5" / _T5_FILENAME).exists()
         if clip_cached and t5_cached:
-            return None  # already cached
+            return None
 
         parts = []
         if not clip_cached:
@@ -372,9 +339,7 @@ class FluxGenerator:
             progress_callback(f"Loading {self._model_name} (flux)...")
 
         if self._is_single_file:
-            # Single-file Flux checkpoints typically don't include the text
-            # encoders or tokenizers. Load them separately from non-gated
-            # HuggingFace repos (auto-downloaded and cached on first use).
+            # Single-file Flux checkpoints don't include text encoders/tokenizers — load from non-gated HF repos
             text_encoder = _load_clip_encoder(progress_callback)
             text_encoder_2 = _load_t5_encoder(progress_callback)
             tokenizer = _load_clip_tokenizer(progress_callback)
@@ -383,7 +348,6 @@ class FluxGenerator:
             if progress_callback:
                 progress_callback(f"Loading {self._model_name} (NF4 transformer + VAE)...")
 
-            # Load checkpoint once, build NF4 transformer + VAE together
             transformer, vae = _load_single_file_components(
                 local_path, progress_callback
             )
@@ -410,20 +374,15 @@ class FluxGenerator:
             )
 
         if self._is_single_file and config.DEVICE == "cuda":
-            # Transformer is already on CUDA (NF4 quantized). Move VAE and
-            # CLIP to GPU. Keep T5 on CPU — it's ~10 GB in bf16 and would
-            # leave no headroom for inference. It gets moved to GPU
-            # temporarily during encode_prompt in generate().
+            # Transformer is already on CUDA (NF4). T5 (~10 GB bf16) stays on CPU and is moved to GPU only during encode_prompt in generate().
             self.pipe.vae.to(config.DEVICE, dtype=torch.bfloat16)
-            self.pipe.text_encoder.to(config.DEVICE)  # CLIP ~0.5 GB
-            # text_encoder_2 (T5) stays on CPU
+            self.pipe.text_encoder.to(config.DEVICE)
         else:
             self.pipe.to(config.DEVICE)
 
         if config.DEVICE == "cuda":
             self.pipe.vae.enable_tiling()
 
-        # Build img2img pipeline sharing the same components
         self._build_img2img()
 
         if progress_callback:
@@ -441,11 +400,10 @@ class FluxGenerator:
                 tokenizer_2=self.pipe.tokenizer_2,
             )
         except Exception:
-            # FluxImg2ImgPipeline may not be available in older diffusers
             self.img2img_pipe = None
 
     def set_scheduler(self, name: str):
-        # Flux only supports FlowMatchEulerDiscreteScheduler
+        """No-op — Flux only supports FlowMatchEulerDiscreteScheduler."""
         pass
 
     def flush_vram(self):
@@ -454,10 +412,7 @@ class FluxGenerator:
             torch.cuda.empty_cache()
 
     def _decode_latents(self, latents, batch_size=1):
-        """Decode latents to PIL image(s) using the VAE (outside autocast).
-
-        Returns a list of PIL Images.
-        """
+        """Decode latents to a list of PIL Images using the VAE (outside autocast)."""
         from diffusers.image_processor import VaeImageProcessor
         latents = self.pipe._unpack_latents(
             latents, self._last_height, self._last_width, self.pipe.vae_scale_factor
@@ -533,20 +488,13 @@ class FluxGenerator:
         keep_encoders_offloaded: bool = False,
         batch_size: int = 1,
     ):
-        """Generate an image from a text prompt.
-
-        Note: negative_prompt is accepted for interface compatibility but
-        Flux does not support negative prompts — it will be ignored.
-        """
+        """Generate an image from a text prompt. negative_prompt is accepted for interface compatibility but ignored — Flux doesn't support it."""
         self._interrupt = False
         self._num_steps = steps
-        # negative_prompt is intentionally ignored for Flux
 
-        # Clear leftover VRAM from any previous generation before loading encoders
         self._cached_embeds = None
         self.flush_vram()
 
-        # Move both text encoders to GPU for encoding, then back to CPU to free VRAM
         if config.DEVICE == "cuda":
             self.pipe.text_encoder.to(config.DEVICE)
             self.pipe.text_encoder_2.to(config.DEVICE)
@@ -557,16 +505,12 @@ class FluxGenerator:
             device=torch.device(config.DEVICE),
             max_sequence_length=512,
         )
-        # Match transformer compute dtype (NF4 layers operate in bf16)
+        # NF4 layers operate in bf16, so embeddings must match
         prompt_embeds = prompt_embeds.to(torch.bfloat16)
         pooled_prompt_embeds = pooled_prompt_embeds.to(torch.bfloat16)
 
-        # Cache embeddings for potential hires img2img reuse
         self._cached_embeds = (prompt_embeds, pooled_prompt_embeds)
 
-        # Offload both text encoders to CPU — embeddings are already computed.
-        # Patch _execution_device so diffusers doesn't infer CPU from the
-        # offloaded text encoders.
         _orig_exec = None
         if config.DEVICE == "cuda":
             self.pipe.text_encoder.to("cpu")
@@ -615,7 +559,6 @@ class FluxGenerator:
         # to float32 internally, which conflicts with bf16 autocast)
         images = self._decode_latents(latents, batch_size)
 
-        # Free leftover VRAM from this generation so the next one starts clean
         del latents, prompt_embeds, pooled_prompt_embeds
         self.flush_vram()
 
@@ -634,10 +577,7 @@ class FluxGenerator:
         offload_encoders: bool = False,
         use_cached_embeds: bool = False,
     ):
-        """Generate from a source image + text prompt.
-
-        Note: negative_prompt is ignored for Flux.
-        """
+        """Generate from a source image + text prompt. negative_prompt is ignored for Flux."""
         if self.img2img_pipe is None:
             raise RuntimeError(
                 "Flux img2img is not available. Your version of diffusers "
@@ -649,11 +589,9 @@ class FluxGenerator:
         source_image = source_image.convert("RGB")
         self._last_width, self._last_height = source_image.size
 
-        # Reuse cached embeddings from txt2img if available, otherwise encode
         if use_cached_embeds and self._cached_embeds is not None:
             prompt_embeds, pooled_prompt_embeds = self._cached_embeds
         else:
-            # Move T5 to GPU for encoding, then back to CPU
             if config.DEVICE == "cuda":
                 self.pipe.text_encoder_2.to(config.DEVICE)
             prompt_embeds, pooled_prompt_embeds, _ = self.pipe.encode_prompt(
@@ -661,12 +599,9 @@ class FluxGenerator:
                 prompt_2=None,
                 max_sequence_length=512,
             )
-            # Match transformer compute dtype (NF4 layers operate in bf16)
             prompt_embeds = prompt_embeds.to(torch.bfloat16)
             pooled_prompt_embeds = pooled_prompt_embeds.to(torch.bfloat16)
 
-        # Offload text encoders to CPU — embeddings are already computed.
-        # Patch _execution_device so diffusers doesn't infer CPU.
         _orig_exec = None
         if config.DEVICE == "cuda":
             self.pipe.text_encoder.to("cpu")

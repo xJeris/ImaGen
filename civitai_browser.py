@@ -1,8 +1,4 @@
-# ============================================================
-# civitai_browser.py
-# CivitAI API client for searching and downloading models/LoRAs
-# This is the ONLY module in ImaGen that makes network requests.
-# ============================================================
+# CivitAI API client for searching and downloading models/LoRAs. The ONLY module in ImaGen that makes network requests.
 
 from pathlib import Path
 
@@ -44,8 +40,7 @@ def set_enabled(enabled):
     _ENABLED_FILE.write_text("true" if enabled else "false", encoding="utf-8")
 
 
-# Base models that ImaGen actually supports.
-# These correspond to CivitAI's baseModel enum values.
+# Base models ImaGen supports, matching CivitAI's baseModel enum values.
 SUPPORTED_BASE_MODELS = [
     "All",
     "Wan",
@@ -69,9 +64,7 @@ def _parse_items(items):
         first_version = versions[0] if versions else {}
         images = first_version.get("images", [])
         raw_preview = images[0]["url"] if images else None
-        # Request a width-limited static image to avoid animated/video previews.
-        # CivitAI CDN URLs end with /original — replace with /width=450 for a
-        # static JPEG rendition that works reliably in <img> tags.
+        # Swap CivitAI's /original CDN suffix for /width=450 to get a static JPEG instead of an animated/video preview.
         if raw_preview and "/original" in raw_preview:
             preview_url = raw_preview.replace("/original", "/width=450")
         elif raw_preview:
@@ -89,9 +82,7 @@ def _parse_items(items):
         else:
             size_str = f"{size_kb:.0f} KB"
 
-        # Extract trigger words and recommended settings from version metadata
         trained_words = first_version.get("trainedWords", [])
-        # CivitAI stores recommended settings at version level
         rec_settings = {}
         if first_version.get("steps"):
             rec_settings["steps"] = first_version["steps"]
@@ -99,8 +90,7 @@ def _parse_items(items):
             rec_settings["cfg"] = first_version["cfgScale"]
         if first_version.get("clipSkip"):
             rec_settings["clip_skip"] = first_version["clipSkip"]
-        # Sampler can be in the version images' meta or at version level
-        if images and images[0].get("meta"):
+        if images and images[0].get("meta"):  # sampler/cfg/steps may instead live in the preview image's meta
             meta = images[0]["meta"]
             if meta.get("sampler") and "sampler" not in rec_settings:
                 rec_settings["sampler"] = meta["sampler"]
@@ -133,24 +123,8 @@ def _parse_items(items):
 
 def search_models(query="", model_type="All", sort="Most Downloaded", limit=20,
                   base_model="All", content_filter="Show All", cursor=None):
-    """Search CivitAI models using cursor-based pagination.
-
-    CivitAI's API sometimes returns fewer items than requested (server-side
-    filtering of removed/gated models) while still providing a next cursor.
-    This function makes follow-up requests to fill the page up to ``limit``.
-
-    Args:
-        query: Search text (model name, keyword, etc.)
-        model_type: "All", "Checkpoint", "LORA", or "TextualInversion"
-        sort: "Most Downloaded", "Highest Rated", or "Newest"
-        limit: Results per page (max 100)
-        base_model: "All" or a specific base model name (e.g. "SDXL 1.0", "Wan")
-        content_filter: "SFW Only", "NSFW Only", or "Show All"
-        cursor: Pagination cursor from previous response (None for first page)
-
-    Returns:
-        (results_list, next_cursor) tuple. next_cursor is None if no more pages.
-    """
+    """Search CivitAI models with cursor-based pagination; makes follow-up requests to fill the page up to
+    ``limit`` since the API sometimes returns fewer items than requested. Returns (results_list, next_cursor)."""
     base_params = {"sort": sort}
     if query:
         base_params["query"] = query
@@ -165,8 +139,7 @@ def search_models(query="", model_type="All", sort="Most Downloaded", limit=20,
 
     results = []
     next_cursor = cursor
-    # Allow up to 3 follow-up fetches to fill the page if the API returns short
-    max_fetches = 4
+    max_fetches = 4  # initial fetch + up to 3 follow-ups if the API returns short
 
     for _ in range(max_fetches):
         remaining = limit - len(results)
@@ -186,25 +159,17 @@ def search_models(query="", model_type="All", sort="Most Downloaded", limit=20,
         metadata = data.get("metadata", {})
         next_cursor = metadata.get("nextCursor")
 
-        # Stop if no more pages or we already have enough
         if not next_cursor or len(results) >= limit:
             break
 
-    # Trim to exact limit in case we slightly overshot
-    if len(results) > limit:
+    if len(results) > limit:  # trim in case we slightly overshot
         results = results[:limit]
 
     return results, next_cursor
 
 
 def save_lora_metadata(dest_dir, filename, metadata):
-    """Save a JSON sidecar alongside a downloaded LoRA file.
-
-    Args:
-        dest_dir: Directory where the LoRA was saved
-        filename: The LoRA filename (e.g. "my_lora.safetensors")
-        metadata: Dict with keys like trained_words, recommended_settings, civitai_url
-    """
+    """Save a JSON sidecar (trained_words, recommended_settings, civitai_url, etc.) alongside a downloaded LoRA file."""
     import json
     sidecar_name = Path(filename).stem + ".json"
     sidecar_path = Path(dest_dir) / sidecar_name
@@ -212,12 +177,7 @@ def save_lora_metadata(dest_dir, filename, metadata):
 
 
 def get_download_dir(model_type, base_model=""):
-    """Return the correct destination directory for a model type and base model.
-
-    Routes downloads to the appropriate architecture subdirectory based on the
-    CivitAI base model identifier (e.g. "Pony", "Illustrious", "Flux.1 D").
-    """
-    # Map CivitAI base model names to architecture directory keys
+    """Return the destination directory for a model type, routed to the matching architecture subdirectory based on the CivitAI base model identifier (e.g. "Pony", "Flux.1 D")."""
     _BASE_MODEL_TO_ARCH = {
         "Pony": "Pony",
         "Illustrious": "Illustrious",
@@ -227,30 +187,12 @@ def get_download_dir(model_type, base_model=""):
     arch = _BASE_MODEL_TO_ARCH.get(base_model)
 
     if model_type == "LORA":
-        if arch:
-            return config.ARCH_LORA_DIRS[arch]
-        # Default to SDXL/SD1.5 lora dir for unknown architectures
-        return config.ARCH_LORA_DIRS["SDXL / SD 1.5"]
-    # Checkpoints and everything else
-    if arch:
-        return config.ARCH_MODEL_DIRS[arch]
-    # Default to SDXL/SD1.5 model dir for unknown architectures
-    return config.ARCH_MODEL_DIRS["SDXL / SD 1.5"]
+        return config.ARCH_LORA_DIRS[arch] if arch else config.ARCH_LORA_DIRS["SDXL / SD 1.5"]
+    return config.ARCH_MODEL_DIRS[arch] if arch else config.ARCH_MODEL_DIRS["SDXL / SD 1.5"]
 
 
 def download_model(download_url, dest_dir, filename, api_key=None, progress_callback=None):
-    """Stream-download a model file to the destination directory.
-
-    Args:
-        download_url: CivitAI download URL
-        dest_dir: Target directory (models/ or loras/)
-        filename: Filename to save as
-        api_key: Optional CivitAI API key for restricted downloads
-        progress_callback: Optional callable(status_string)
-
-    Returns:
-        Path to downloaded file on success, or raises on failure.
-    """
+    """Stream-download a model file to dest_dir. Returns the saved path on success, or raises on failure."""
     dest_dir = Path(dest_dir)
     dest_dir.mkdir(parents=True, exist_ok=True)
     dest_path = dest_dir / filename
@@ -260,7 +202,7 @@ def download_model(download_url, dest_dir, filename, api_key=None, progress_call
         headers["Authorization"] = f"Bearer {api_key}"
 
     if progress_callback:
-        progress_callback(f"Connecting to CivitAI...")
+        progress_callback("Connecting to CivitAI...")
 
     try:
         resp = requests.get(download_url, headers=headers, stream=True, timeout=30)

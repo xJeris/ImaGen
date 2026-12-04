@@ -3,7 +3,7 @@ from pathlib import Path
 
 import torch
 
-# Reduce CUDA memory fragmentation (must be set before any CUDA calls)
+# Must be set before any CUDA calls to take effect.
 os.environ.setdefault(
     "PYTORCH_CUDA_ALLOC_CONF",
     "garbage_collection_threshold:0.9,max_split_size_mb:512",
@@ -27,10 +27,7 @@ DEFAULT_MODEL_NAME = "sdxl-base"
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 DTYPE = torch.float16 if DEVICE == "cuda" else torch.float32
 
-# CUDA performance: enable TF32 tensor cores and cuDNN autotuner.
-# TF32 uses NVIDIA tensor cores (Ampere+) for ~3-5x faster matmul/conv at fp32
-# with negligible precision loss. cuDNN benchmark auto-selects the fastest
-# kernel for each conv shape (small one-time cost on first run).
+# TF32 + cuDNN benchmark: ~3-5x faster matmul/conv with negligible precision loss on Ampere+.
 if DEVICE == "cuda":
     torch.backends.cuda.matmul.allow_tf32 = True
     torch.backends.cudnn.allow_tf32 = True
@@ -137,9 +134,7 @@ VIDEO_ARCH_MODEL_DIRS = {
 
 VIDEO_ARCH_LORA_DIRS = {
     "WAN": LORA_DIR / "wan",
-    # WAN MoE LoRA compatibility is checked against the shared WAN LoRA
-    # directory — see WanMoEGenerator._check_lora_compatible() for why MoE
-    # doesn't get its own LoRA directory.
+    # MoE shares the WAN LoRA dir — see WanMoEGenerator._check_lora_compatible().
     "WAN MoE": LORA_DIR / "wan",
     "CogVideoX": COGVIDEOX_LORA_DIR,
 }
@@ -155,8 +150,7 @@ VIDEO_ARCH_DEFAULTS = {
         "schedulers": ["UniPC", "Euler", "DPM++ 2M"],
     },
     "WAN MoE": {
-        # Wan2.2-T2V-A14B is MoE (dual expert) but still a 14B-class model —
-        # same step/guidance defaults as the dense WAN 14B checkpoint.
+        # 14B-class dual-expert model — same step/guidance defaults as the dense WAN 14B checkpoint.
         "steps": 25,
         "guidance_scale": 9.0,
         "fps": 24,

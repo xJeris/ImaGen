@@ -1,6 +1,4 @@
-/* ══════════════════════════════════════════════════════════════
-   ImaGen v2.0 — Main Stylesheet
-   ══════════════════════════════════════════════════════════════ */
+/* Main stylesheet for ImaGen's single-page frontend */
 
 /* ── Reset & Base ── */
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
@@ -270,6 +268,7 @@ body {
   width: 100%;
   height: 100%;
   object-fit: contain;
+  cursor: zoom-in;
 }
 
 .canvas-placeholder {
@@ -373,10 +372,6 @@ body {
   flex-shrink: 0;
 }
 
-.sidebar::-webkit-scrollbar { width: 6px; }
-.sidebar::-webkit-scrollbar-track { background: transparent; }
-.sidebar::-webkit-scrollbar-thumb { background: #333; border-radius: 3px; }
-
 .sidebar-section:first-child { border-radius: 12px 12px 0 0; }
 .sidebar-section:last-child { border-radius: 0 0 12px 12px; }
 
@@ -384,8 +379,6 @@ body {
   padding: 14px 16px;
   border-bottom: 1px solid var(--widget-border);
 }
-
-.sidebar-section:last-child { border-bottom: 1px solid var(--widget-border); }
 
 .section-label {
   font-size: 10px;
@@ -606,6 +599,13 @@ body {
 }
 
 .btn-row .btn-secondary { flex: 1; }
+
+.btn-stop {
+  width: 100%;
+  margin-top: 6px;
+  border-color: var(--danger);
+  color: #fca5a5;
+}
 
 /* ── Bottom Nav Bar ── */
 .bottom-nav-wrapper {
@@ -1388,10 +1388,6 @@ body {
   color: rgba(255, 255, 255, 0.4);
 }
 
-.canvas-inner img {
-  cursor: zoom-in;
-}
-
 /* ── Loading spinner ── */
 .loading-overlay {
   position: absolute;
@@ -1421,9 +1417,7 @@ body {
   to { transform: rotate(360deg); }
 }
 
-/* ══════════════════════════════════════════════════════════════
-   Image-to-Image & Inpainting
-   ══════════════════════════════════════════════════════════════ */
+/* Image-to-Image & Inpainting */
 
 /* ── Shared split layout ── */
 .i2i-layout,
@@ -1601,9 +1595,4 @@ body {
   color: var(--text-secondary);
   min-width: 20px;
   text-align: center;
-}
-
-/* ── Brush cursor overlay hint ── */
-.inpaint-canvas-wrap.erasing #inpaint-mask-canvas {
-  cursor: crosshair;
 }

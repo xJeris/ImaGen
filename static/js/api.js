@@ -1,7 +1,4 @@
-/**
- * ImaGen API Client — fetch wrappers + WebSocket for progress.
- */
-
+// ImaGen API client — fetch wrappers + WebSocket for progress.
 const API = {
   /** Base URL (same origin) */
   base: '',
@@ -264,20 +261,12 @@ const API = {
     return this.post('/api/video/model', { model });
   },
 
-  getVideoLoras() {
-    return this.get('/api/video/loras');
-  },
-
   getVideoVramEstimate(duration, fps, resolution = '480p') {
     return this.get(`/api/video/vram-estimate?duration=${duration}&fps=${fps}&resolution=${resolution}`);
   },
 
   generateVideo(params) {
     return this.post('/api/video/generate', params);
-  },
-
-  getVideoPreviewUrl() {
-    return `/api/video/preview?t=${Date.now()}`;
   },
 
   interruptVideo() {
@@ -302,10 +291,6 @@ const API = {
     return this.postForm('/api/video/img2vid', formData);
   },
 
-  getI2VPreviewUrl() {
-    return `/api/video/i2v/preview?t=${Date.now()}`;
-  },
-
   interruptI2V() {
     return this.post('/api/video/i2v/interrupt');
   },
@@ -326,10 +311,6 @@ const API = {
 
   generateFLF2V(formData) {
     return this.postForm('/api/video/flf2v/generate', formData);
-  },
-
-  getFLF2VPreviewUrl() {
-    return `/api/video/flf2v/preview?t=${Date.now()}`;
   },
 
   interruptFLF2V() {
@@ -386,10 +367,6 @@ const API = {
 
   generateAnimation(formData) {
     return this.postForm('/api/animate/generate', formData);
-  },
-
-  getAnimatePreviewUrl() {
-    return `/api/animate/preview?t=${Date.now()}`;
   },
 
   interruptAnimation() {

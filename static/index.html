@@ -8,7 +8,7 @@
 </head>
 <body>
 
-<!-- ═══════════ TOP NAV BAR ═══════════ -->
+<!-- Top nav: brand, mode tabs, VRAM status, shutdown -->
 <div class="top-nav-wrapper">
   <nav class="top-nav">
     <div class="brand">ImaGen</div>
@@ -27,16 +27,12 @@
   </nav>
 </div>
 
-<!-- ═══════════ MAIN CONTENT ═══════════ -->
 <div class="main-content">
 
-  <!-- ── Canvas Column ── -->
   <div class="canvas-column">
 
-    <!-- Message bar -->
     <div class="message-bar" id="message-bar"></div>
 
-    <!-- Canvas / Preview -->
     <div class="canvas-area" id="canvas-image-area">
 
     <!-- T2I canvas -->
@@ -249,13 +245,12 @@
 
   </div> <!-- /canvas-column -->
 
-  <!-- ── Right Sidebar ── -->
+  <!-- Right sidebar: panel visibility toggled per active mode via panel-hidden -->
   <div class="sidebar" id="sidebar">
 
     <!-- === IMAGE GENERATION SIDEBAR === -->
     <div id="sidebar-image">
 
-      <!-- Model -->
       <div class="sidebar-section">
         <div class="section-label">Model</div>
         <div class="form-group">
@@ -268,7 +263,6 @@
         </div>
       </div>
 
-      <!-- Prompts -->
       <div class="sidebar-section">
         <div class="section-label">Prompt</div>
         <div class="form-group">
@@ -285,7 +279,6 @@
         </div>
       </div>
 
-      <!-- Core Settings -->
       <div class="sidebar-section">
         <div class="accordion-header open">
           <span class="label">Settings</span>
@@ -342,7 +335,6 @@
         </div>
       </div>
 
-      <!-- LoRA -->
       <div class="sidebar-section">
         <div class="accordion-header">
           <span class="label">LoRA</span>
@@ -376,7 +368,6 @@
         </div>
       </div>
 
-      <!-- Advanced -->
       <div class="sidebar-section">
         <div class="accordion-header">
           <span class="label">Advanced</span>
@@ -432,10 +423,9 @@
         </div>
       </div>
 
-      <!-- Generate + Save -->
       <div class="sidebar-section" style="margin-top:auto">
         <button class="btn-generate" id="btn-generate">Generate</button>
-        <button class="btn-secondary" id="btn-stop" style="display:none; width:100%; margin-top:6px; border-color:var(--danger); color:#fca5a5">Stop</button>
+        <button class="btn-secondary btn-stop" id="btn-stop" style="display:none">Stop</button>
         <div class="btn-row">
           <button class="btn-secondary" id="btn-save">Save PNG</button>
           <button class="btn-secondary" id="btn-save-all">Save All</button>
@@ -448,7 +438,6 @@
         </div>
       </div>
 
-      <!-- Prompting Guide -->
       <div class="sidebar-section">
         <div class="accordion-header open">
           <span class="label">Prompting Guide</span>
@@ -459,7 +448,6 @@
         </div>
       </div>
 
-      <!-- Prompt Profiles -->
       <div class="sidebar-section">
         <div class="accordion-header">
           <span class="label">Prompt Profiles</span>
@@ -491,7 +479,6 @@
     <!-- === I2I SIDEBAR === -->
     <div id="sidebar-i2i" class="panel-hidden">
 
-      <!-- Model (shared with T2I) -->
       <div class="sidebar-section">
         <div class="section-label">Model</div>
         <div class="form-group">
@@ -504,7 +491,6 @@
         </div>
       </div>
 
-      <!-- Prompts -->
       <div class="sidebar-section">
         <div class="section-label">Prompt</div>
         <div class="form-group">
@@ -521,7 +507,6 @@
         </div>
       </div>
 
-      <!-- Settings -->
       <div class="sidebar-section">
         <div class="accordion-header open">
           <span class="label">Settings</span>
@@ -567,7 +552,6 @@
         </div>
       </div>
 
-      <!-- LoRA -->
       <div class="sidebar-section">
         <div class="accordion-header">
           <span class="label">LoRA</span>
@@ -599,7 +583,6 @@
         </div>
       </div>
 
-      <!-- Advanced -->
       <div class="sidebar-section">
         <div class="accordion-header">
           <span class="label">Advanced</span>
@@ -617,10 +600,9 @@
         </div>
       </div>
 
-      <!-- Generate + Save -->
       <div class="sidebar-section" style="margin-top:auto">
         <button class="btn-generate" id="btn-generate-i2i">Generate</button>
-        <button class="btn-secondary" id="btn-stop-i2i" style="display:none; width:100%; margin-top:6px; border-color:var(--danger); color:#fca5a5">Stop</button>
+        <button class="btn-secondary btn-stop" id="btn-stop-i2i" style="display:none">Stop</button>
         <div class="btn-row">
           <button class="btn-secondary" id="btn-save-i2i">Save PNG</button>
         </div>
@@ -636,7 +618,6 @@
     <!-- === INPAINT SIDEBAR === -->
     <div id="sidebar-inpaint" class="panel-hidden">
 
-      <!-- Model -->
       <div class="sidebar-section">
         <div class="section-label">Model</div>
         <div class="form-group">
@@ -649,7 +630,6 @@
         </div>
       </div>
 
-      <!-- Prompts -->
       <div class="sidebar-section">
         <div class="section-label">Prompt</div>
         <div class="form-group">
@@ -666,7 +646,6 @@
         </div>
       </div>
 
-      <!-- Settings -->
       <div class="sidebar-section">
         <div class="accordion-header open">
           <span class="label">Settings</span>
@@ -712,7 +691,6 @@
         </div>
       </div>
 
-      <!-- LoRA -->
       <div class="sidebar-section">
         <div class="accordion-header">
           <span class="label">LoRA</span>
@@ -744,10 +722,9 @@
         </div>
       </div>
 
-      <!-- Generate + Save -->
       <div class="sidebar-section" style="margin-top:auto">
         <button class="btn-generate" id="btn-generate-inpaint">Generate</button>
-        <button class="btn-secondary" id="btn-stop-inpaint" style="display:none; width:100%; margin-top:6px; border-color:var(--danger); color:#fca5a5">Stop</button>
+        <button class="btn-secondary btn-stop" id="btn-stop-inpaint" style="display:none">Stop</button>
         <div class="btn-row">
           <button class="btn-secondary" id="btn-save-inpaint">Save PNG</button>
         </div>
@@ -763,7 +740,6 @@
     <!-- === CONTROLNET SIDEBAR === -->
     <div id="sidebar-controlnet" class="panel-hidden">
 
-      <!-- Model -->
       <div class="sidebar-section">
         <div class="section-label">Model</div>
         <div class="form-group">
@@ -776,7 +752,6 @@
         </div>
       </div>
 
-      <!-- ControlNet -->
       <div class="sidebar-section">
         <div class="section-label">ControlNet</div>
         <div class="form-group">
@@ -821,7 +796,6 @@
         </div>
       </div>
 
-      <!-- Prompts -->
       <div class="sidebar-section">
         <div class="section-label">Prompt</div>
         <div class="form-group">
@@ -834,7 +808,6 @@
         </div>
       </div>
 
-      <!-- Settings -->
       <div class="sidebar-section">
         <div class="accordion-header open">
           <span class="label">Settings</span>
@@ -888,7 +861,6 @@
         </div>
       </div>
 
-      <!-- LoRA -->
       <div class="sidebar-section">
         <div class="accordion-header">
           <span class="label">LoRA</span>
@@ -920,10 +892,9 @@
         </div>
       </div>
 
-      <!-- Generate + Save -->
       <div class="sidebar-section" style="margin-top:auto">
         <button class="btn-generate" id="btn-generate-controlnet">Generate</button>
-        <button class="btn-secondary" id="btn-stop-controlnet" style="display:none; width:100%; margin-top:6px; border-color:var(--danger); color:#fca5a5">Stop</button>
+        <button class="btn-secondary btn-stop" id="btn-stop-controlnet" style="display:none">Stop</button>
         <div class="btn-row">
           <button class="btn-secondary" id="btn-save-controlnet">Save PNG</button>
         </div>
@@ -1031,7 +1002,7 @@
           This model uses CPU offload — VRAM usage stays low until you click Generate, then rises during the run.
         </div>
         <button class="btn-generate" id="btn-generate-video">Generate Video</button>
-        <button class="btn-secondary" id="btn-stop-video" style="display:none; width:100%; margin-top:6px; border-color:var(--danger); color:#fca5a5">Stop</button>
+        <button class="btn-secondary btn-stop" id="btn-stop-video" style="display:none">Stop</button>
         <div class="btn-row">
           <button class="btn-secondary" id="btn-save-video">Save MP4</button>
         </div>
@@ -1239,7 +1210,7 @@
           Est. VRAM: --
         </div>
         <button class="btn-generate" id="btn-animate">Animate</button>
-        <button class="btn-secondary" id="btn-stop-anim" style="display:none; width:100%; margin-top:6px; border-color:var(--danger); color:#fca5a5">Stop</button>
+        <button class="btn-secondary btn-stop" id="btn-stop-anim" style="display:none">Stop</button>
         <div class="btn-row">
           <button class="btn-secondary" id="btn-save-anim">Save MP4</button>
         </div>
@@ -1328,7 +1299,7 @@
 
       <div class="sidebar-section" style="margin-top:auto">
         <button class="btn-generate" id="btn-generate-i2v">Generate Video</button>
-        <button class="btn-secondary" id="btn-stop-i2v" style="display:none; width:100%; margin-top:6px; border-color:var(--danger); color:#fca5a5">Stop</button>
+        <button class="btn-secondary btn-stop" id="btn-stop-i2v" style="display:none">Stop</button>
         <div class="btn-row">
           <button class="btn-secondary" id="btn-save-i2v">Save MP4</button>
         </div>
@@ -1413,7 +1384,7 @@
 
       <div class="sidebar-section" style="margin-top:auto">
         <button class="btn-generate" id="btn-generate-flf2v">Generate Video</button>
-        <button class="btn-secondary" id="btn-stop-flf2v" style="display:none; width:100%; margin-top:6px; border-color:var(--danger); color:#fca5a5">Stop</button>
+        <button class="btn-secondary btn-stop" id="btn-stop-flf2v" style="display:none">Stop</button>
         <div class="btn-row">
           <button class="btn-secondary" id="btn-save-flf2v">Save MP4</button>
         </div>
@@ -1525,7 +1496,6 @@
         </div>
       </div>
 
-      <!-- Getting Started Guide -->
       <div class="sidebar-section">
         <div class="accordion-header open">
           <span class="label">Getting Started</span>
@@ -1574,10 +1544,9 @@
   </div>
 </div>
 
-<!-- ═══════════ BOTTOM NAV BAR ═══════════ -->
+<!-- Bottom nav: context-sensitive sub-tabs per top-level mode -->
 <div class="bottom-nav-wrapper">
 <nav class="bottom-nav">
-  <!-- Image sub-tabs -->
   <div id="bottom-image">
     <div class="sub-tab active" data-sub="t2i">Text to Image</div>
     <div class="sub-tab" data-sub="i2i">Image to Image</div>
@@ -1585,7 +1554,6 @@
     <div class="sub-tab" data-sub="controlnet" id="sub-tab-controlnet">ControlNet</div>
   </div>
 
-  <!-- Video sub-tabs -->
   <div id="bottom-video" class="panel-hidden">
     <div class="sub-tab active" data-sub="t2v">Text to Video</div>
     <div class="sub-tab" data-sub="img2vid">Image to Video</div>
@@ -1593,17 +1561,14 @@
     <div class="sub-tab" data-sub="animate">Animate Image</div>
   </div>
 
-  <!-- Browser sub-tabs -->
   <div id="bottom-browser" class="panel-hidden">
     <div class="sub-tab active" data-sub="browse">Browse Models</div>
   </div>
 
-  <!-- Preview Files -->
   <div id="bottom-preview" class="panel-hidden">
     <div class="sub-tab active" data-sub="preview">Output Gallery</div>
   </div>
 
-  <!-- LoRA Training -->
   <div id="bottom-train" class="panel-hidden">
     <div class="sub-tab active" data-sub="train">Train LoRA</div>
   </div>
@@ -1617,7 +1582,7 @@
 </nav>
 </div>
 
-<!-- ═══════════ LIGHTBOX ═══════════ -->
+<!-- Full-size image viewer overlay -->
 <div class="lightbox" id="lightbox">
   <button class="lightbox-close">&times;</button>
   <img src="" alt="Full size preview">

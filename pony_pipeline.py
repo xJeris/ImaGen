@@ -1,8 +1,4 @@
-"""Pony Diffusion pipeline — SDXL-based architecture with tag-style prompting.
-
-Implements the same interface as ImageGenerator in pipeline.py so server.py
-can swap between architectures transparently.
-"""
+"""Pony Diffusion pipeline — SDXL-based architecture with tag-style prompting."""
 
 import gc
 import warnings
@@ -19,7 +15,6 @@ from diffusers import (
     UniPCMultistepScheduler,
 )
 from compel import Compel, ReturnedEmbeddingsType
-from safetensors import safe_open
 
 import config
 from prompt_parser import parse_weighted_prompt
@@ -151,7 +146,6 @@ class PonyGenerator:
                 str(local_path), torch_dtype=config.DTYPE, local_files_only=True,
             )
 
-        # Default scheduler
         self.pipe.scheduler = EulerAncestralDiscreteScheduler.from_config(
             self.pipe.scheduler.config
         )

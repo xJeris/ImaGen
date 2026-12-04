@@ -1,33 +1,25 @@
-"""
-ImaGen — FastAPI backend server.
-
-FastAPI REST API + WebSocket progress backend.
-All generation pipelines (pipeline.py, flux_pipeline.py, etc.) are unchanged.
-"""
+"""ImaGen FastAPI backend: REST API + WebSocket progress for all generation pipelines."""
 
 import asyncio
 import base64
+import gc
 import io
 import json
 import os
-import sys
+import re
+import shutil
 import signal
+import tempfile
 import traceback
 import warnings
 from datetime import datetime
 from pathlib import Path
 
-# ── Suppress harmless third-party library warnings ──────────────────
-# diffusers: empty float32-module list when calling .to() on pipelines
+# Suppress harmless warnings from diffusers/huggingface_hub/Compel internals that are noise, not actionable.
 warnings.filterwarnings("ignore", message=".*should be kept in float32.*")
-# huggingface_hub: deprecated local_dir_use_symlinks parameter
 warnings.filterwarnings("ignore", message=".*local_dir_use_symlinks.*")
-# huggingface_hub: symlink cache warning on Windows
 warnings.filterwarnings("ignore", message=".*cache-system uses symlinks.*")
-# Compel: multi-tokenizer deprecation (migration to CompelFor* wrappers
-# requires API changes — suppress until Compel v3.0 migration)
 warnings.filterwarnings("ignore", message=".*passing multiple tokenizers.*")
-# huggingface_hub: "unauthenticated requests" nag (logged, not warned)
 import logging
 logging.getLogger("huggingface_hub").setLevel(logging.ERROR)
 
@@ -137,7 +129,7 @@ generators: dict = {"SDXL / SD 1.5": ImageGenerator()}
 _active_arch: str = "SDXL / SD 1.5"
 _pending_download_model: str | None = None
 
-# Video generators (lazy-loaded)
+# Video generators, lazy-loaded on first use
 video_generator = None
 cogvideox_generator = None
 animatediff_generator = None
@@ -146,7 +138,7 @@ _active_video_arch: str = "WAN"
 
 upscaler_instance = Upscaler()
 
-# Last generation results (per-mode)
+# Last generation results, kept separate per mode so each mode's save button only saves its own image
 _last_t2i_image: Image.Image | None = None
 _last_t2i_images: list[Image.Image] = []
 _last_t2i_params: dict = {}
@@ -157,14 +149,11 @@ _last_i2i_params: dict = {}
 _last_video_path: str | None = None
 _last_anim_path: str | None = None
 
-# LoRA training state
 _lora_trainer: training.LoRATrainer | None = None
 _training_in_progress: bool = False
 
-# Model loading flag — prevents generation while a model is loading/unloading
-_model_loading: bool = False
+_model_loading: bool = False  # blocks generation requests while a model load/unload is in flight
 
-# WebSocket connections for progress
 ws_connections: list[WebSocket] = []
 
 # ── Helpers ──────────────────────────────────────────────────────────────────
@@ -215,7 +204,6 @@ def _get_vram_info() -> dict:
 
 
 def _broadcast_vram_update():
-    """Push current VRAM stats to all connected WebSocket clients."""
     sync_broadcast({"type": "vram_update", "vram": _get_vram_info()})
 
 
@@ -227,9 +215,8 @@ def _resolve_seed(seed: int) -> int:
 
 
 def _estimate_tokens(text: str) -> int:
-    """Rough token estimate when no tokenizer is loaded. ~1.3 tokens per word."""
-    words = text.split()
-    return int(len(words) * 1.3)
+    """Rough token estimate (~1.3/word) when no tokenizer is loaded."""
+    return int(len(text.split()) * 1.3)
 
 
 def _build_prompt(positive_prompt: str, description: str = "") -> str:
@@ -254,7 +241,7 @@ def _apply_loras(gen, lora1_name, lora1_weight, lora2_name, lora2_weight):
 
 
 def _make_step_cb():
-    """Create a step progress callback that broadcasts via WebSocket."""
+    """Build a step-progress callback that broadcasts to WebSocket clients."""
     def cb(step, total):
         sync_broadcast({"type": "step_progress", "step": step, "total": total})
     return cb
@@ -271,7 +258,7 @@ def _postprocess_single(gen, image, full_prompt, negative_prompt, guidance,
                          width, height, actual_seed, sampler, upscaler_name,
                          hires_active, hires_upscaler, hires_scale,
                          hires_denoise, hires_steps):
-    """Apply hires fix and upscaler to a single image. Returns (image, interrupted)."""
+    """Apply hires fix then upscaler to a single image; returns (image, interrupted)."""
     if hires_active:
         target_w = int(int(width) * hires_scale)
         target_h = int(int(height) * hires_scale)
@@ -362,7 +349,7 @@ def _list_upscalers() -> list[str]:
 
 # ── Video helpers ─────────────────────────────────────────────────────────────
 
-# Constants inlined from video pipelines (avoid heavy imports at startup)
+# Constants mirrored from the video pipeline modules so importing them at startup isn't required
 WAN_FPS = 24
 MIN_FPS = 6
 MAX_FPS = 30
@@ -376,7 +363,6 @@ ANIMATEDIFF_SCHEDULER_NAMES = ["Euler", "Euler Ancestral", "DPM++ 2M Karras", "D
 
 
 def _get_video_generator():
-    """Lazy-load VideoGenerator on first use."""
     global video_generator
     if video_generator is None:
         from video_pipeline import VideoGenerator
@@ -385,7 +371,6 @@ def _get_video_generator():
 
 
 def _get_cogvideox_generator():
-    """Lazy-load CogVideoXGenerator on first use."""
     global cogvideox_generator
     if cogvideox_generator is None:
         from cogvideox_pipeline import CogVideoXGenerator
@@ -394,7 +379,6 @@ def _get_cogvideox_generator():
 
 
 def _get_animatediff_generator():
-    """Lazy-load AnimateDiffGenerator on first use."""
     global animatediff_generator
     if animatediff_generator is None:
         from animatediff_pipeline import AnimateDiffGenerator
@@ -403,7 +387,6 @@ def _get_animatediff_generator():
 
 
 def _get_wan_moe_generator():
-    """Lazy-load WanMoEGenerator on first use."""
     global wan_moe_generator
     if wan_moe_generator is None:
         from wan_moe_pipeline import WanMoEGenerator
@@ -412,7 +395,7 @@ def _get_wan_moe_generator():
 
 
 def _get_active_video_generator():
-    """Return the video generator for the currently active video architecture."""
+    """Return the generator for whichever video architecture is currently active."""
     if _active_video_arch == "CogVideoX":
         return _get_cogvideox_generator()
     if _active_video_arch == "WAN MoE":
@@ -421,12 +404,10 @@ def _get_active_video_generator():
 
 
 def _get_active_video_lora_dir():
-    """Return the LoRA directory for the active video architecture."""
     return config.VIDEO_ARCH_LORA_DIRS[_active_video_arch]
 
 
 def _apply_video_loras(gen, lora1_name, lora1_weight, lora2_name, lora2_weight):
-    """Apply LoRAs to a video generator using the active video lora dir."""
     lora_dir = _get_active_video_lora_dir()
     lora_list = []
     if lora1_name and lora1_name != "None":
@@ -440,26 +421,15 @@ def _apply_video_loras(gen, lora1_name, lora1_weight, lora2_name, lora2_weight):
 
 
 def _round_video_frames(raw_frames: int) -> int:
-    """Round raw frame count to a valid value for the active video architecture."""
+    """Round a raw frame count to a value valid for the active video architecture."""
     if _active_video_arch == "CogVideoX":
-        num_frames = max(round(raw_frames / 4) * 4, 4)
-        return num_frames
-    else:
-        k = round((raw_frames - 1) / 4)
-        k = max(k, 1)
-        return 4 * k + 1
+        return max(round(raw_frames / 4) * 4, 4)
+    k = max(round((raw_frames - 1) / 4), 1)
+    return 4 * k + 1
 
 
 def _estimate_video_vram_gb(num_frames: int, is_lite: bool = True, width: int = 832, height: int = 480) -> float:
-    """Estimate peak VRAM usage in GB for a WAN video generation.
-
-    Mirrors video_pipeline.estimate_video_vram_gb() — kept as a separate
-    local copy (same pattern as the rest of this function's call sites,
-    which don't import the video_pipeline module-level estimator either).
-    width/height default to the app's usual 832x480 target; callers must
-    pass the actual resolution (e.g. 1280x720 for WAN MoE 720p) or this
-    will silently under-estimate VRAM for higher resolutions.
-    """
+    """Estimate peak VRAM (GB) for a WAN video generation; callers must pass actual width/height for non-480p runs."""
     baseline_pixels = 832 * 480
     res_scale = (width * height) / baseline_pixels
     if is_lite:
@@ -478,7 +448,7 @@ def _estimate_video_vram_gb(num_frames: int, is_lite: bool = True, width: int = 
 
 
 def _estimate_cogvideox_vram_gb(num_frames: int, is_2b: bool = True) -> float:
-    """Estimate peak VRAM usage in GB for a CogVideoX video generation."""
+    """Estimate peak VRAM (GB) for a CogVideoX video generation."""
     if is_2b:
         base_gb = 5.0
         per_frame_gb = 0.04
@@ -495,20 +465,18 @@ def _estimate_cogvideox_vram_gb(num_frames: int, is_2b: bool = True) -> float:
 
 
 def _estimate_animatediff_vram_gb(num_frames: int) -> float:
-    """Estimate peak VRAM usage in GB for AnimateDiff generation."""
+    """Estimate peak VRAM (GB) for an AnimateDiff generation."""
     base_gb = 4.5
     per_frame_gb = 0.12
     return round(base_gb + num_frames * per_frame_gb, 1)
 
 
 def _video_save_impl(video_path: str | None, prefix: str = "vid") -> str:
-    """Copy a temp video to the outputs directory."""
     if video_path is None:
         return ""
     config.OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     dest = config.OUTPUT_DIR / f"{prefix}_{timestamp}.mp4"
-    import shutil
     shutil.copy2(video_path, str(dest))
     return str(dest)
 
@@ -516,7 +484,6 @@ def _video_save_impl(video_path: str | None, prefix: str = "vid") -> str:
 # ── WebSocket progress ───────────────────────────────────────────────────────
 
 async def broadcast_progress(data: dict):
-    """Send progress update to all connected WebSocket clients."""
     msg = json.dumps(data)
     for ws in ws_connections[:]:
         try:
@@ -526,7 +493,7 @@ async def broadcast_progress(data: dict):
 
 
 def sync_broadcast(data: dict):
-    """Broadcast from synchronous pipeline code via the event loop."""
+    """Broadcast from synchronous pipeline worker threads via the captured main event loop."""
     if _main_loop is not None and _main_loop.is_running():
         asyncio.run_coroutine_threadsafe(broadcast_progress(data), _main_loop)
 
@@ -594,9 +561,7 @@ async def api_token_count(body: dict):
     if not text.strip():
         return {"counts": []}
 
-    # Strip weighted prompt syntax [word:weight] → word for accurate counting
-    import re
-    clean = re.sub(r'\[([^:\]]+):[0-9.]+\]', r'\1', text)
+    clean = re.sub(r'\[([^:\]]+):[0-9.]+\]', r'\1', text)  # strip weighted-prompt syntax for accurate counting
 
     counts = []
 
@@ -753,12 +718,10 @@ async def api_load_model(body: dict):
 
     gen = get_generator()
 
-    # Already loaded?
     if model_name == getattr(gen, "_model_name", None):
         return {"status": f"Already loaded: {model_name}", "model": model_name}
 
-    # Check encoder download requirement (Flux/Krea2 single-file)
-    if hasattr(gen, "needs_encoder_download"):
+    if hasattr(gen, "needs_encoder_download"):  # Flux/Krea2 single-file checkpoints may need encoder download
         download_msg = gen.needs_encoder_download(model_name)
         if download_msg and _pending_download_model != model_name:
             _pending_download_model = model_name
@@ -1078,7 +1041,6 @@ async def api_img2img(
     _apply_loras(gen, lora1_name, lora1_weight, lora2_name, lora2_weight)
     actual_seed = _resolve_seed(seed)
 
-    # Read source image
     img_bytes = await source_image.read()
     src = Image.open(io.BytesIO(img_bytes)).convert("RGB")
 
@@ -1410,8 +1372,7 @@ async def api_delete_output(filename: str):
     if not path.exists():
         return JSONResponse({"error": "File not found"}, status_code=404)
     path.unlink()
-    # Also delete JSON sidecar if it exists
-    sidecar = path.with_suffix(".json")
+    sidecar = path.with_suffix(".json")  # delete sidecar too, if present
     if sidecar.exists():
         sidecar.unlink()
     return {"status": f"Deleted {filename}"}
@@ -1492,7 +1453,6 @@ async def api_controlnet_preprocess(
     except Exception as e:
         return JSONResponse({"error": str(e)}, status_code=500)
 
-    # Convert to base64
     buf = io.BytesIO()
     processed.save(buf, format="PNG")
     b64 = base64.b64encode(buf.getvalue()).decode("utf-8")
@@ -1581,7 +1541,6 @@ async def api_controlnet_generate(
     except Exception as e:
         return JSONResponse({"error": f"Preprocessing failed: {e}"}, status_code=500)
 
-    # Step progress callback
     step_cb = _make_step_cb()
     controlnet_runner._progress_callback = step_cb
 
@@ -1604,7 +1563,6 @@ async def api_controlnet_generate(
             guess_mode=(guess_mode.lower() == "true"),
         )
     except Exception as e:
-        import traceback
         traceback.print_exc()
         sync_broadcast({"type": "error", "message": str(e)})
         return JSONResponse({"error": str(e)}, status_code=500)
@@ -1644,7 +1602,7 @@ async def api_controlnet_interrupt():
 
 
 @app.post("/api/controlnet/save")
-async def api_controlnet_save(body: dict = {}):
+async def api_controlnet_save(body: dict):
     if _last_cn_image is None:
         return JSONResponse({"error": "No image to save"}, status_code=400)
     save_history = body.get("save_history", False)
@@ -1773,11 +1731,7 @@ async def api_video_vram_estimate(duration: float = 2, fps: int = 24, resolution
         is_2b = not getattr(vg, "_model_name", "") or "2b" in (getattr(vg, "_model_name", "") or "").lower()
         estimated = _estimate_cogvideox_vram_gb(num_frames, is_2b=is_2b)
     elif _active_video_arch == "WAN MoE":
-        # Both experts are ~14B but run sequentially (never simultaneously in
-        # VRAM) thanks to enable_model_cpu_offload() — use the same estimator
-        # as the dense WAN 14B path (is_lite=False), not a 2x multiplier.
-        # Resolution is only meaningful for WAN MoE — other WAN architectures
-        # are fixed at 480p, so forward width/height only here.
+        # Experts run sequentially, never simultaneously in VRAM, so this uses the dense 14B estimator, not 2x.
         width, height = (1280, 720) if resolution == "720p" else (832, 480)
         estimated = _estimate_video_vram_gb(num_frames, is_lite=False, width=width, height=height)
     else:
@@ -1832,10 +1786,7 @@ async def api_video_generate(body: dict):
     duration = float(body.get("duration", 2))
     fps = int(body.get("fps", WAN_FPS))
     target_frames = int(duration * fps)
-    # WAN's 3D VAE produces ~3 fewer frames than requested due to temporal
-    # convolution boundary effects.  Over-request by 4 (one extra latent
-    # temporal step) so the decoded output meets or exceeds the target,
-    # then trim after decode.
+    # WAN's 3D VAE drops ~3 frames vs. the requested count; over-request by 4 and trim after decode.
     if _active_video_arch != "CogVideoX":
         num_frames = _round_video_frames(target_frames + 4)
     else:
@@ -1850,14 +1801,10 @@ async def api_video_generate(body: dict):
     guidance = float(body.get("guidance_scale", 9.0))
     sampler = body.get("scheduler", "UniPC")
 
-    # Resolution is only meaningful for WAN MoE — Wan2.2-T2V-A14B supports
-    # both 480p and 720p natively. Other WAN architectures (T2V, I2V, FLF2V)
-    # stay fixed at their own hardcoded resolution regardless of this value.
+    # Resolution only applies to WAN MoE; other WAN archs stay at their own fixed resolution.
     moe_resolution = body.get("resolution", "480p") if _active_video_arch == "WAN MoE" else "480p"
 
-    # VRAM safety check
-    import gc as _gc
-    _gc.collect()
+    gc.collect()
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
 
@@ -1865,11 +1812,7 @@ async def api_video_generate(body: dict):
         is_2b = "2b" in (getattr(vg, "_model_name", "") or "").lower()
         estimated_vram = _estimate_cogvideox_vram_gb(num_frames, is_2b=is_2b)
     elif _active_video_arch == "WAN MoE":
-        # Both experts are ~14B but run sequentially (never simultaneously in
-        # VRAM) thanks to enable_model_cpu_offload() — use the same estimator
-        # as the dense WAN 14B path (is_lite=False), not a 2x multiplier.
-        # 720p needs meaningfully more VRAM — forward the real width/height
-        # so this doesn't silently under-estimate for users who opt into it.
+        # Experts run sequentially, never simultaneously in VRAM, so this uses the dense 14B estimator, not 2x.
         moe_width, moe_height = (1280, 720) if moe_resolution == "720p" else (832, 480)
         estimated_vram = _estimate_video_vram_gb(num_frames, is_lite=False, width=moe_width, height=moe_height)
     else:
@@ -1904,14 +1847,12 @@ async def api_video_generate(body: dict):
         sync_broadcast({"type": "status", "message": "Generation stopped."})
         return {"status": "interrupted", "seed": actual_seed}
 
-    # Export to temp MP4
-    if _last_video_path:
+    if _last_video_path:  # clear the previous temp file before writing the new one
         try:
             Path(_last_video_path).unlink(missing_ok=True)
         except OSError:
             pass
 
-    import tempfile
     tmp = tempfile.NamedTemporaryFile(suffix=".mp4", delete=False)
     tmp.close()
 
@@ -2027,7 +1968,6 @@ async def api_video_img2vid(
 
     global _last_i2v_path
 
-    # Read source image
     img_bytes = await source_image.read()
     src = Image.open(io.BytesIO(img_bytes)).convert("RGB")
 
@@ -2063,7 +2003,6 @@ async def api_video_img2vid(
         else:
             vg.unload_loras()
 
-    # Step progress callback
     step_cb = _make_step_cb()
 
     sync_broadcast({
@@ -2094,14 +2033,12 @@ async def api_video_img2vid(
         sync_broadcast({"type": "status", "message": "Generation stopped."})
         return {"status": "interrupted", "seed": actual_seed}
 
-    # Export to temp MP4
-    if _last_i2v_path:
+    if _last_i2v_path:  # clear the previous temp file before writing the new one
         try:
             Path(_last_i2v_path).unlink(missing_ok=True)
         except OSError:
             pass
 
-    import tempfile
     tmp = tempfile.NamedTemporaryFile(suffix=".mp4", delete=False)
     tmp.close()
 
@@ -2271,9 +2208,7 @@ async def api_video_flf2v_generate(
             progress_callback=lambda msg: sync_broadcast({"type": "progress", "message": msg}),
             source_image=first_img,
             last_image=last_img,
-            # Smaller batch than I2V's 480p default (8) since FLF2V decodes
-            # natively at 720p — each batch is ~2.25x the pixel count.
-            vae_batch_frames=4,
+            vae_batch_frames=4,  # FLF2V decodes natively at 720p, so use a smaller batch than I2V's 480p default
         )
     except Exception as e:
         vg._progress_callback = None
@@ -2292,7 +2227,6 @@ async def api_video_flf2v_generate(
         except OSError:
             pass
 
-    import tempfile
     tmp = tempfile.NamedTemporaryFile(suffix=".mp4", delete=False)
     tmp.close()
 
@@ -2453,7 +2387,6 @@ async def api_animate_generate(
 
     actual_seed = _resolve_seed(seed)
 
-    # Read source image
     img_bytes = await source_image.read()
     src = Image.open(io.BytesIO(img_bytes)).convert("RGB")
 
@@ -2486,14 +2419,12 @@ async def api_animate_generate(
         sync_broadcast({"type": "status", "message": "Generation stopped."})
         return {"status": "interrupted", "seed": actual_seed}
 
-    # Export to temp MP4
-    if _last_anim_path:
+    if _last_anim_path:  # clear the previous temp file before writing the new one
         try:
             Path(_last_anim_path).unlink(missing_ok=True)
         except OSError:
             pass
 
-    import tempfile
     tmp = tempfile.NamedTemporaryFile(suffix=".mp4", delete=False)
     tmp.close()
 
@@ -2571,7 +2502,6 @@ async def api_civitai_search(
         )
         return {"results": results, "next_cursor": next_cursor}
     except Exception as e:
-        import traceback
         traceback.print_exc()
         return JSONResponse({"error": str(e)}, status_code=500)
 
@@ -2719,9 +2649,7 @@ async def api_profile_load(name: str):
 
 @app.post("/api/profiles/{name}")
 async def api_profile_save(name: str, body: dict):
-    import re
-    name = name.strip()
-    name = re.sub(r'[^a-zA-Z0-9]', '', name)[:30]
+    name = re.sub(r'[^a-zA-Z0-9]', '', name.strip())[:30]
     if not name:
         raise HTTPException(400, "Profile name must contain letters or numbers only.")
     positive = body.get("positive", "")

@@ -1,8 +1,4 @@
-"""Illustrious / NoobAI pipeline — SDXL-based architecture for anime/illustration.
-
-Implements the same interface as ImageGenerator in pipeline.py so server.py
-can swap between architectures transparently.
-"""
+"""Illustrious / NoobAI pipeline — SDXL-based architecture for anime/illustration."""
 
 import gc
 import warnings
@@ -19,7 +15,6 @@ from diffusers import (
     UniPCMultistepScheduler,
 )
 from compel import Compel, ReturnedEmbeddingsType
-from safetensors import safe_open
 
 import config
 from prompt_parser import parse_weighted_prompt
@@ -260,11 +255,7 @@ class IllustriousGenerator:
                         str(p.parent), weight_name=p.name, adapter_name=name,
                     )
                 except (IndexError, RuntimeError):
-                    # Diffusers bug: some LoRAs (especially Kohya-format) have
-                    # text encoder keys that fail rank extraction. Fall back to
-                    # loading only the UNet portion.
-                    # The failed call may have partially loaded the adapter into
-                    # the UNet already, so delete it before retrying.
+                    # Some Kohya-format LoRAs fail text-encoder rank extraction; fall back to UNet-only loading. The failed call may have partially loaded the adapter, so delete it before retrying.
                     try:
                         self.pipe.unet.delete_adapters(name)
                     except (ValueError, AttributeError):

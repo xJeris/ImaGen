@@ -1,19 +1,6 @@
-"""ControlNet pipeline — wraps an existing base model with ControlNet conditioning.
-
-Supports:
-- SDXL / SD 1.5 / Pony / Illustrious via StableDiffusionXLControlNetPipeline
-  or StableDiffusionControlNetPipeline
-- Flux via FluxControlNetPipeline + FluxControlNetModel
-- Krea 2 is NOT supported (no ControlNet pipeline exists in diffusers)
-
-This is NOT a standalone generator. It borrows components (UNet/transformer,
-VAE, text encoders) from the loaded base generator to avoid duplicate VRAM
-usage. Only the ControlNet model itself is loaded separately.
-"""
+"""ControlNet pipeline — wraps a loaded base model with ControlNet conditioning, borrowing its UNet/transformer, VAE, and text encoders to avoid duplicate VRAM (only the ControlNet model itself loads separately). Supports SDXL/SD1.5/Pony/Illustrious and Flux; Krea 2 has no ControlNet pipeline in diffusers."""
 
 import gc
-import json
-from pathlib import Path
 
 import torch
 from PIL import Image
@@ -23,7 +10,6 @@ import config
 CONTROLNET_DIR = config.MODEL_CACHE_DIR / "controlnet"
 CONTROLNET_DIR.mkdir(parents=True, exist_ok=True)
 
-# Preprocessor display names → internal keys.
 # "None (raw image)" means the user supplies a pre-processed control image.
 PREPROCESSORS = {
     "None (raw image)": None,
@@ -43,8 +29,7 @@ _preprocessor_cache = {}
 
 
 class ControlNetRunner:
-    """Loads a ControlNet model and builds a ControlNet pipeline from an
-    existing base generator's components."""
+    """Loads a ControlNet model and builds a ControlNet pipeline from an existing base generator's components."""
 
     def __init__(self):
         self.controlnet = None
@@ -70,8 +55,7 @@ class ControlNetRunner:
 
     # ── ControlNet loading ────────────────────────────────────
 
-    # Config repos used by from_single_file when it needs to fetch model
-    # architecture info.  These are public HuggingFace repos.
+    # Public HuggingFace repos used by from_single_file to fetch model architecture info.
     _SINGLE_FILE_CONFIGS = {
         "sdxl": "diffusers/controlnet-canny-sdxl-1.0",
         "sd15": "lllyasviel/control_v11p_sd15_canny",
@@ -162,12 +146,7 @@ class ControlNetRunner:
     # ── Pipeline construction ─────────────────────────────────
 
     def build_pipeline(self, base_generator):
-        """Build the ControlNet pipeline using shared components from the
-        base generator. This avoids loading the base model twice.
-
-        Must be called after load_controlnet() and after the base generator
-        has a model loaded.
-        """
+        """Build the ControlNet pipeline from the base generator's already-loaded components, avoiding a duplicate model load. Call after load_controlnet() and after the base generator has a model loaded."""
         if self.controlnet is None:
             raise RuntimeError("Load a ControlNet model first.")
 
@@ -219,15 +198,7 @@ class ControlNetRunner:
     # ── Preprocessing ─────────────────────────────────────────
 
     def preprocess_image(self, image, preprocessor_key):
-        """Apply a ControlNet preprocessor to a source image.
-
-        Args:
-            image: PIL Image
-            preprocessor_key: internal key from PREPROCESSORS dict, or None
-
-        Returns:
-            Processed PIL Image (or the original if preprocessor_key is None)
-        """
+        """Apply a ControlNet preprocessor (internal key from PREPROCESSORS, or None) to a source image; returns the original image unchanged if preprocessor_key is None."""
         if preprocessor_key is None:
             return image
 
@@ -243,7 +214,6 @@ class ControlNetRunner:
             return image
 
         result = processor(image)
-        # Some processors return numpy arrays; convert to PIL
         if not isinstance(result, Image.Image):
             import numpy as np
             if hasattr(result, 'numpy'):
@@ -268,32 +238,13 @@ class ControlNetRunner:
         control_guidance_end=1.0,
         guess_mode=False,
     ):
-        """Generate an image conditioned on a control image.
-
-        Args:
-            control_image: PIL Image (preprocessed control image)
-            positive_prompt: text prompt
-            negative_prompt: negative prompt text
-            steps: diffusion steps
-            guidance_scale: CFG scale
-            width, height: output resolution
-            seed: random seed (-1 for random)
-            controlnet_conditioning_scale: ControlNet strength (0-2)
-            control_guidance_start: when ControlNet starts (0-1)
-            control_guidance_end: when ControlNet ends (0-1)
-            guess_mode: if True, ControlNet encoder tries to recognise
-                        the content of the input image without the prompt
-
-        Returns:
-            PIL Image result
-        """
+        """Generate an image conditioned on control_image (a preprocessed PIL Image), returning the result as a PIL Image. guess_mode makes the ControlNet encoder infer image content without the prompt."""
         if self.pipe is None:
             raise RuntimeError("Build the pipeline first (call build_pipeline).")
 
         self._interrupt = False
         self._num_steps = steps
 
-        # Resize control image to target dimensions
         control_image = control_image.resize((width, height), Image.LANCZOS)
 
         generator = None
@@ -350,11 +301,7 @@ class ControlNetRunner:
 # ── Preprocessor loading ──────────────────────────────────────
 
 def _load_preprocessor(key):
-    """Lazy-load a controlnet_aux preprocessor by key.
-
-    Preprocessor models are downloaded from HuggingFace on first use
-    (~100-300 MB each). Subsequent calls use the cached model.
-    """
+    """Lazy-load a controlnet_aux preprocessor by key, downloading its model from HuggingFace on first use (~100-300MB each, then cached)."""
     try:
         import controlnet_aux
     except ImportError:

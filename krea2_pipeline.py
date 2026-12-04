@@ -1,20 +1,4 @@
-"""Krea 2 pipeline — single-stream MMDiT architecture (Krea AI).
-
-Krea 2 uses a 12.9B-parameter Diffusion Transformer with a Qwen3-VL text
-encoder and Qwen-Image VAE. The Turbo (distilled) variant generates in 8
-steps with guidance disabled (guidance_scale=0.0).
-
-Supports two loading modes:
-  - Diffusers directory format (from_pretrained)
-  - Single-file .safetensors (transformer only; text encoder + VAE are
-    auto-downloaded and cached on first use)
-
-Negative prompts and Compel prompt weighting ([token:weight]) are NOT
-supported — they will be silently ignored.
-
-Implements the same interface as ImageGenerator in pipeline.py so server.py
-can swap between architectures transparently.
-"""
+"""Krea 2 pipeline — 12.9B single-stream MMDiT (Krea AI) with Qwen3-VL text encoder and Qwen-Image VAE; Turbo variant runs 8 steps with guidance_scale=0.0. Supports diffusers directories and single-file .safetensors (transformer only; text encoder + VAE auto-download). No negative prompts or Compel weighting."""
 
 import gc
 import warnings
@@ -37,7 +21,7 @@ SCHEDULER_NAMES = list(SCHEDULERS.keys())
 
 _MODEL_DIR = config.ARCH_MODEL_DIRS["Krea 2"]
 _LORA_DIR = config.ARCH_LORA_DIRS["Krea 2"]
-_ENCODERS_DIR = _MODEL_DIR / "_encoders"  # cached text encoder + VAE (auto-downloaded)
+_ENCODERS_DIR = _MODEL_DIR / "_encoders"
 
 # HuggingFace repos for components (used by single-file loading path)
 _TEXT_ENCODER_REPO = "Qwen/Qwen3-VL-4B-Instruct"
@@ -142,18 +126,10 @@ def _load_vae(progress_callback=None):
 
 
 def _convert_comfyui_keys(state_dict):
-    """Convert ComfyUI/Comfy-Org key names to diffusers format.
-
-    ComfyUI checkpoints use the original model key names while diffusers
-    uses its own naming convention. This handles both the main transformer
-    blocks and the text fusion sub-network.
-    """
-    # Check if conversion is needed — if any key already matches diffusers
-    # format (e.g. starts with "transformer_blocks."), skip conversion.
+    """Convert ComfyUI/Comfy-Org key names to diffusers format, covering both the main transformer blocks and the text fusion sub-network."""
     if any(k.startswith("transformer_blocks.") for k in state_dict):
         return state_dict
 
-    # Check if this looks like a ComfyUI checkpoint
     if not any(k.startswith("blocks.") for k in state_dict):
         return state_dict
 
@@ -239,20 +215,7 @@ def _convert_comfyui_keys(state_dict):
 
 
 def _load_single_file_transformer(checkpoint_path, progress_callback=None):
-    """Load a Krea 2 transformer from a single safetensors file.
-
-    Supports multiple checkpoint formats:
-    - **bf16 / fp32**: Official krea/Krea-2-Turbo ``turbo.safetensors`` or
-      Comfy-Org ``krea2_turbo_bf16.safetensors``. Loaded directly.
-    - **fp16**: Community re-quantised checkpoints. Cast to bf16 on load.
-    - **fp8 (no scales)**: e.g. AlperKTS/Krea2_FP8. Plain float8_e4m3fn
-      weights with no ``weight_scale`` companions. Cast to bf16.
-    - **fp8 scaled**: e.g. Comfy-Org ``krea2_turbo_fp8_scaled.safetensors``.
-      Each float8_e4m3fn weight has a ``<name>_scale`` float32 scalar.
-      Dequantised as ``bf16 = fp8.to(bf16) * scale``.
-    - **int8 / other quantised**: Not supported (require specialised
-      ComfyUI nodes). Raises a clear error.
-    """
+    """Load a Krea 2 transformer from a single safetensors file; bf16/fp32/fp16/plain-fp8 weights are cast to bf16, INT8 and FP8-scaled checkpoints are unsupported and raise."""
     from safetensors.torch import load_file
 
     if progress_callback:
@@ -260,12 +223,10 @@ def _load_single_file_transformer(checkpoint_path, progress_callback=None):
 
     state_dict = load_file(str(checkpoint_path))
 
-    # ── Detect checkpoint format ──────────────────────────────────────
     dtypes_present = {v.dtype for v in state_dict.values()}
     has_fp8 = torch.float8_e4m3fn in dtypes_present
     has_int8 = torch.int8 in dtypes_present
-    scale_keys = [k for k in state_dict if k.endswith("_scale")]
-    has_scales = len(scale_keys) > 0
+    has_scales = any(k.endswith("_scale") for k in state_dict)
 
     if has_int8:
         raise RuntimeError(
@@ -281,25 +242,9 @@ def _load_single_file_transformer(checkpoint_path, progress_callback=None):
             "non-scaled FP8 checkpoint (e.g. AlperKTS/Krea2_FP8) instead."
         )
 
-    # ── Convert ComfyUI key names to diffusers format if needed ─────
     state_dict = _convert_comfyui_keys(state_dict)
 
-    # ── Dequantise / cast to bf16 ─────────────────────────────────────
-    if has_fp8 and has_scales:
-        # FP8 scaled (Comfy-Org style): dequantise with per-tensor scales
-        if progress_callback:
-            progress_callback("Dequantizing FP8 scaled weights to bfloat16...")
-        for sk in scale_keys:
-            weight_key = sk.removesuffix("_scale")
-            if weight_key in state_dict:
-                state_dict[weight_key] = (
-                    state_dict[weight_key].to(torch.bfloat16)
-                    * state_dict[sk].to(torch.bfloat16)
-                )
-            del state_dict[sk]
-
-    # Cast remaining tensors to bf16, but keep norm layers in fp32 for
-    # numerical stability (avoids the diffusers warning about norm modules).
+    # Norm layers stay fp32 for numerical stability; everything else casts to bf16
     _NORM_PARTS = {"norm", "norm1", "norm2", "norm_q", "norm_k",
                    "qnorm", "knorm"}
     needs_cast = False
@@ -316,10 +261,9 @@ def _load_single_file_transformer(checkpoint_path, progress_callback=None):
             needs_cast = True
             state_dict[k] = t.to(torch.bfloat16)
 
-    if needs_cast and progress_callback and not (has_fp8 and has_scales):
+    if needs_cast and progress_callback:
         progress_callback("Converting weights to bfloat16...")
 
-    # ── Build transformer and load weights ────────────────────────────
     transformer = Krea2Transformer2DModel.from_config({
         "hidden_size": 6144,
         "num_attention_heads": 48,
@@ -331,8 +275,7 @@ def _load_single_file_transformer(checkpoint_path, progress_callback=None):
         "is_distilled": True,
     })
 
-    # Cast non-norm modules to bf16 individually to avoid the blanket
-    # .to(dtype) warning about norm layers needing float32.
+    # Cast params individually rather than a blanket .to(dtype) call, which would warn about norm layers needing float32
     for name, param in transformer.named_parameters():
         parts = name.split(".")
         if any(part in _NORM_PARTS for part in parts):
@@ -349,8 +292,8 @@ def _load_single_file_transformer(checkpoint_path, progress_callback=None):
 class Krea2Generator:
     def __init__(self):
         self.pipe = None
-        self.img2img_pipe = None   # kept for interface compat
-        self.inpaint_pipe = None   # kept for interface compat
+        self.img2img_pipe = None
+        self.inpaint_pipe = None
         self._active_loras = []
         self._model_type = "krea2"
         self._model_name = None
@@ -365,13 +308,7 @@ class Krea2Generator:
 
     @staticmethod
     def _patch_text_encoder_config(model_path):
-        """Ensure text_config has rope_scaling for older transformers versions.
-
-        Models saved with transformers 5.x store rope info under
-        ``rope_parameters``, but transformers 4.x reads ``rope_scaling``.
-        If rope_scaling is missing or None in text_config, copy from
-        rope_parameters so Qwen3VLTextRotaryEmbedding doesn't crash.
-        """
+        """Copy text_config.rope_parameters to rope_scaling when missing, since transformers 4.x reads rope_scaling but configs saved under 5.x only have rope_parameters."""
         import json
 
         cfg_path = model_path / "text_encoder" / "config.json"
@@ -398,7 +335,7 @@ class Krea2Generator:
         models = []
         for item in _MODEL_DIR.iterdir():
             if item.name.startswith("_"):
-                continue  # skip internal dirs like _encoders
+                continue
             if item.is_dir() and (item / "model_index.json").exists():
                 models.append(item.name)
             elif item.is_file() and item.suffix in (".safetensors", ".ckpt"):
@@ -422,19 +359,15 @@ class Krea2Generator:
         self._vae_name = None
 
     def needs_encoder_download(self, model_name):
-        """Check if loading this model will require downloading components.
-
-        Returns a description string if downloads are needed, or None if
-        everything is cached locally.
-        """
+        """Return a description string if loading this model requires downloading components, else None."""
         local_path = _MODEL_DIR / model_name
         if not local_path.is_file():
-            return None  # diffusers directory — fully self-contained
+            return None
 
         te_cached = (_ENCODERS_DIR / "text_encoder").exists() and any((_ENCODERS_DIR / "text_encoder").iterdir())
         vae_cached = (_ENCODERS_DIR / "vae").exists() and any((_ENCODERS_DIR / "vae").iterdir())
         if te_cached and vae_cached:
-            return None  # already cached
+            return None
 
         parts = []
         if not te_cached:
@@ -480,10 +413,7 @@ class Krea2Generator:
         else:
             self._load_from_directory(local_path, progress_callback)
 
-        # Enable sequential CPU offload to fit within 24GB VRAM.
-        # The bf16 transformer alone is ~25GB, too large for model-level
-        # offload (which moves entire submodels at once). Sequential offload
-        # moves individual layers to GPU on demand instead.
+        # Sequential offload moves individual layers to GPU on demand — needed since the ~25GB bf16 transformer alone exceeds what model-level offload (whole submodels at once) can fit in 24GB VRAM
         if config.DEVICE == "cuda":
             self.pipe.enable_sequential_cpu_offload()
             self.pipe.vae.enable_tiling()
@@ -492,7 +422,6 @@ class Krea2Generator:
             progress_callback(f"Ready — {self._model_name}")
 
     def _load_from_directory(self, local_path, progress_callback=None):
-        """Load from a diffusers-format directory (model_index.json + subdirs)."""
         self._patch_text_encoder_config(local_path)
 
         self.pipe = Krea2Pipeline.from_pretrained(
@@ -502,20 +431,14 @@ class Krea2Generator:
         )
 
     def _load_from_single_file(self, checkpoint_path, progress_callback=None):
-        """Load from a single .safetensors file (transformer only).
-
-        Downloads and caches the text encoder (Qwen3-VL-4B) and VAE
-        (Qwen-Image) on first use.
-        """
+        """Load a single .safetensors checkpoint (transformer only); text encoder (Qwen3-VL-4B) and VAE (Qwen-Image) download and cache on first use."""
         _ENCODERS_DIR.mkdir(parents=True, exist_ok=True)
 
-        # Load components
         text_encoder = _load_text_encoder(progress_callback)
         tokenizer = _load_tokenizer(progress_callback)
         vae = _load_vae(progress_callback)
         transformer = _load_single_file_transformer(checkpoint_path, progress_callback)
 
-        # Build scheduler with Krea 2 settings
         scheduler = FlowMatchEulerDiscreteScheduler(
             use_dynamic_shifting=True,
             base_shift=0.5,
@@ -553,7 +476,7 @@ class Krea2Generator:
     # ── Scheduler ────────────────────────────────────────────────────
 
     def set_scheduler(self, name: str):
-        # Krea 2 only uses FlowMatchEulerDiscreteScheduler
+        """No-op — Krea 2 only uses FlowMatchEulerDiscreteScheduler."""
         pass
 
     # ── VRAM management ──────────────────────────────────────────────
@@ -629,12 +552,7 @@ class Krea2Generator:
         keep_encoders_offloaded: bool = False,
         batch_size: int = 1,
     ):
-        """Generate an image from a text prompt.
-
-        Note: negative_prompt is accepted for interface compatibility but
-        Krea 2 Turbo does not use classifier-free guidance — it will be ignored
-        unless guidance_scale > 0 (Base/Raw checkpoint).
-        """
+        """Generate an image from a text prompt. negative_prompt is ignored unless guidance_scale > 0 (Base/Raw checkpoint) — Turbo doesn't use classifier-free guidance."""
         self._interrupt = False
         self._num_steps = steps
         self._cached_embeds = None

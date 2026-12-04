@@ -35,20 +35,10 @@ def _is_cogvideox_model(model_path):
 
 
 def estimate_cogvideox_vram_gb(num_frames: int, is_2b: bool = True) -> float:
-    """Estimate peak VRAM usage in GB for a CogVideoX video generation.
-
-    CogVideoX-2b runs entirely on GPU (~5 GB model weights in fp16).
-    CogVideoX-5b uses CPU offload (~10 GB transformer swapped in/out).
-
-    Estimates are empirical baselines for an RTX 4090.
-    """
+    """Estimate peak VRAM usage in GB for a CogVideoX generation (empirical RTX 4090 baseline; 2b runs fully on GPU, 5b uses CPU offload)."""
     if is_2b:
-        # Model is already on GPU (~5 GB).  Peak = model + diffusion
-        # activations + latent tensor.  VAE decode reuses the same VRAM
-        # since the model stays loaded throughout.
         base_gb = 5.0
         per_frame_gb = 0.04
-        # VAE decode peak (model already loaded, just decode intermediates)
         vae_overhead_gb = 2.0 + num_frames * 0.03
         diffusion_gb = base_gb + num_frames * per_frame_gb
         peak_gb = max(diffusion_gb, base_gb + vae_overhead_gb)
@@ -97,8 +87,7 @@ class CogVideoXGenerator:
 
         local_path = config.COGVIDEOX_DIR / model_name
 
-        # CogVideoX-2b was trained in float16; 5b models use bfloat16.
-        is_2b = "2b" in model_name.lower()
+        is_2b = "2b" in model_name.lower()  # 2b was trained in float16; 5b models use bfloat16
         dtype = torch.float16 if is_2b else torch.bfloat16
         dtype_label = "FP16" if is_2b else "BF16"
 
@@ -111,7 +100,6 @@ class CogVideoXGenerator:
             local_files_only=True,
         )
 
-        # CPU offload for diffusion (transformer + text encoder).
         self.pipe.enable_sequential_cpu_offload()
 
         self.pipe.vae.enable_slicing()
@@ -171,11 +159,7 @@ class CogVideoXGenerator:
         return sorted(loras)
 
     def load_loras(self, lora_list):
-        """Load and fuse one or more LoRAs.
-
-        Args:
-            lora_list: list of (path, weight) tuples.
-        """
+        """Load and fuse one or more LoRAs (lora_list: list of (path, weight) tuples)."""
         from pathlib import Path
         if self._active_loras:
             self.unload_loras()
@@ -249,17 +233,7 @@ class CogVideoXGenerator:
         scheduler_name: str = "DDIM",
         progress_callback=None,
     ):
-        """Run diffusion + manual VAE decode and return PIL frames.
-
-        The pipeline runs diffusion in fp16 with sequential CPU offload,
-        then decodes latents through the VAE manually in float32 on GPU
-        with spatial tiling.  This two-phase approach works around:
-          1. Accelerate hook dtype mismatches (hooks don't cast inputs)
-          2. fp16 precision loss in 3D convolutions (dark/red frames)
-          3. cuDNN conv3d hangs on Windows with large temporal tensors
-
-        Returns list of PIL frames on success, or None if interrupted.
-        """
+        """Run diffusion (fp16, sequential CPU offload), then decode latents manually in float32 on GPU with spatial tiling to avoid Accelerate hook dtype mismatches, fp16 precision loss, and cuDNN conv3d hangs on Windows. Returns list of PIL frames, or None if interrupted."""
         self._interrupt = False
         self.set_scheduler(scheduler_name)
 
@@ -300,7 +274,6 @@ class CogVideoXGenerator:
         if progress_callback:
             progress_callback("Decoding VAE...")
 
-        # --- Manual VAE decode in float32 on GPU with tiling ---
         from accelerate.hooks import remove_hook_from_module
 
         vae = self.pipe.vae
@@ -312,7 +285,7 @@ class CogVideoXGenerator:
 
         vae.enable_tiling()
 
-        # Permute [B,T,C,H,W] -> [B,C,T,H,W], apply scaling, cast to fp32
+        # [B,T,C,H,W] -> [B,C,T,H,W], apply VAE scaling, cast to fp32
         latents = latents.permute(0, 2, 1, 3, 4)
         latents = (1 / self.pipe.vae_scaling_factor_image) * latents
         latents = latents.to(device="cuda", dtype=torch.float32)
@@ -320,7 +293,6 @@ class CogVideoXGenerator:
         with torch.inference_mode():
             video = vae.decode(latents, return_dict=False)[0]
 
-        # Move VAE back to CPU and free VRAM
         vae.to(device="cpu")
         del latents
         self._flush_vram()
@@ -346,13 +318,7 @@ class CogVideoXGenerator:
         scheduler_name: str = "DDIM",
         progress_callback=None,
     ):
-        """Generate video from image using CogVideoXImageToVideoPipeline.
-
-        Constructs the I2V pipeline from the loaded T2V pipeline's components
-        (no extra model download needed). Same VAE decode flow as generate_latents.
-
-        Returns list of PIL frames on success, or None if interrupted.
-        """
+        """Generate video from image: builds CogVideoXImageToVideoPipeline from the loaded T2V pipeline's components (no extra download), same VAE decode flow as generate_latents. Returns PIL frames, or None if interrupted."""
         from diffusers import CogVideoXImageToVideoPipeline
 
         if self.pipe is None:
@@ -361,7 +327,6 @@ class CogVideoXGenerator:
         self._interrupt = False
         self.set_scheduler(scheduler_name)
 
-        # Build I2V pipeline from existing T2V components
         i2v_pipe = CogVideoXImageToVideoPipeline(
             tokenizer=self.pipe.tokenizer,
             text_encoder=self.pipe.text_encoder,

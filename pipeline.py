@@ -36,11 +36,7 @@ SCHEDULER_NAMES = list(SCHEDULERS.keys())
 
 
 def detect_model_type(model_path):
-    """Determine if a model is SDXL or SD 1.5.
-
-    For diffusers folders: reads model_index.json.
-    For single .safetensors files: uses file size heuristic (SDXL > 5GB).
-    """
+    """Determine if a model is SDXL or SD 1.5: model_index.json for diffusers folders, file-size heuristic (>5GB) for single files."""
     if model_path.is_dir():
         index_file = model_path / "model_index.json"
         if index_file.exists():
@@ -50,7 +46,6 @@ def detect_model_type(model_path):
                 return "sdxl"
         return "sd15"
     else:
-        # Single file — SDXL checkpoints are typically > 5GB
         size_gb = model_path.stat().st_size / (1024 ** 3)
         return "sdxl" if size_gb > 5.0 else "sd15"
 
@@ -66,8 +61,8 @@ class ImageGenerator:
         self._model_name = None
         self._is_single_file = False
         self._interrupt = False
-        self._cached_embeds = None  # (pos_embeds, pos_pooled, neg_embeds, neg_pooled)
-        self._vae_name = None  # None = use model's bundled VAE
+        self._cached_embeds = None
+        self._vae_name = None
         self._progress_callback = None
         self._num_steps = 0
 
@@ -113,7 +108,6 @@ class ImageGenerator:
             self._vae_name = None
             return
         if self.pipe is None:
-            # Just remember the choice; it will be applied when a model loads
             self._vae_name = vae_name
             return
 
@@ -139,7 +133,6 @@ class ImageGenerator:
         self.pipe.vae = vae
         self._vae_name = vae_name
 
-        # Rebuild dependent pipelines (they reference self.pipe.vae)
         self._build_img2img()
         self._build_inpaint()
 
@@ -147,11 +140,7 @@ class ImageGenerator:
             progress_callback(f"VAE loaded: {vae_name}")
 
     def load_model(self, model_name=None, progress_callback=None):
-        """Load a model by name from models/sdxl/ directory.
-
-        If model_name is None, downloads the default SDXL model on first run
-        or loads the first available model.
-        """
+        """Load a model by name from models/sdxl/; if model_name is None, downloads the default SDXL model on first run."""
         if self.pipe is not None:
             self.unload_model()
 
@@ -165,12 +154,10 @@ class ImageGenerator:
             self._is_single_file = local_path.is_file()
         else:
             self._is_single_file = False
-            # First run or no model specified — try default, then download
             default_path = model_dir / config.DEFAULT_MODEL_NAME
             if default_path.exists():
                 local_path = default_path
             else:
-                # Download default model
                 if progress_callback:
                     progress_callback("Downloading model (first run, ~6.5GB)...")
                 model_dir.mkdir(parents=True, exist_ok=True)
@@ -196,14 +183,12 @@ class ImageGenerator:
                 gc.collect()
                 local_path = default_path
 
-        # Detect model type
         self._model_type = detect_model_type(local_path)
         self._model_name = local_path.name
 
         if progress_callback:
             progress_callback(f"Loading {self._model_name} ({self._model_type})...")
 
-        # Load appropriate pipeline
         if self._is_single_file:
             self._load_single_file(local_path)
         elif self._model_type == "sdxl":
@@ -211,33 +196,26 @@ class ImageGenerator:
         else:
             self._load_sd15(local_path)
 
-        # Set scheduler
         self.pipe.scheduler = EulerDiscreteScheduler.from_config(
             self.pipe.scheduler.config
         )
 
-        # Move to device and optimize
         self.pipe.to(config.DEVICE)
         if config.DEVICE == "cuda":
-            # VAE tiling: decode/encode large images in overlapping tiles
-            # instead of all at once — critical for hires fix at 1536+ px
+            # Tiling lets the VAE handle hires fix at 1536+ px without an OOM
             self.pipe.vae.enable_tiling()
             try:
                 self.pipe.enable_xformers_memory_efficient_attention()
             except Exception:
-                # SDPA is built into PyTorch 2.0+ and nearly as fast as xformers
                 from diffusers.models.attention_processor import AttnProcessor2_0
                 self.pipe.unet.set_attn_processor(AttnProcessor2_0())
 
-        # Build img2img and inpaint pipelines sharing components
         self._build_img2img()
         self._build_inpaint()
 
-        # Re-apply custom VAE if one was selected before model swap
         if self._vae_name:
             self.load_vae(self._vae_name, progress_callback=progress_callback)
 
-        # Initialize compel for prompt weighting
         self._init_compel()
 
         if progress_callback:
@@ -258,7 +236,6 @@ class ImageGenerator:
         )
 
     def _load_single_file(self, path):
-        """Load a single .safetensors or .ckpt checkpoint file."""
         if self._model_type == "sdxl":
             self.pipe = StableDiffusionXLPipeline.from_single_file(
                 str(path),
@@ -358,45 +335,33 @@ class ImageGenerator:
         return self._interrupt
 
     def _check_lora_compatible(self, lora_path: str) -> bool:
-        """Check if a LoRA file is compatible with the currently loaded model.
-
-        Uses a simple heuristic: SDXL LoRAs have 'text_encoder_2' or
-        'lora_te2' keys (for the second text encoder), SD 1.5 LoRAs don't.
-        This avoids the fragile UNet key-matching approach.
-        """
+        """Heuristic: SDXL LoRAs have 'text_encoder_2'/'lora_te2' keys, SD 1.5 LoRAs don't."""
         if self._model_type is None:
-            return True  # no model loaded yet, show all
+            return True
 
         try:
             with safe_open(lora_path, framework="pt") as f:
                 lora_keys = set(f.keys())
         except Exception:
-            return True  # if we can't read it, don't hide it
+            return True
 
         if not lora_keys:
             return True
 
-        # Detect if the LoRA targets SDXL (has second text encoder keys)
         has_te2 = any(
             "text_encoder_2" in k or "lora_te2_" in k
             for k in lora_keys
         )
 
-        if self._model_type == "sdxl":
-            # SDXL model: accept LoRAs that have TE2 keys (SDXL LoRAs),
-            # or LoRAs that only have UNet keys (style LoRAs work on both)
-            has_te1_only = any(
-                ("text_encoder." in k or "lora_te_" in k or "lora_te1_" in k)
-                and "text_encoder_2" not in k and "lora_te2_" not in k
-                for k in lora_keys
-            )
-            # Reject if it has SD1.5-only text encoder keys and no TE2 keys
-            if has_te1_only and not has_te2:
-                return False
-            return True
-        else:
-            # SD 1.5 model: reject LoRAs that have TE2 keys (SDXL-only)
+        if self._model_type != "sdxl":
             return not has_te2
+
+        has_te1_only = any(
+            ("text_encoder." in k or "lora_te_" in k or "lora_te1_" in k)
+            and "text_encoder_2" not in k and "lora_te2_" not in k
+            for k in lora_keys
+        )
+        return not (has_te1_only and not has_te2)
 
     def _build_embeddings(self, prompt_text):
         """Build prompt embeddings. Returns (embeds, pooled) for SDXL, (embeds, None) for SD 1.5."""
@@ -409,12 +374,7 @@ class ImageGenerator:
                 return conditioning, None
 
     def load_loras(self, lora_list):
-        """Load and fuse one or more LoRAs.
-
-        Args:
-            lora_list: list of (path, weight) tuples, e.g.
-                       [("/path/to/lora.safetensors", 0.8)]
-        """
+        """Load and fuse one or more LoRAs; lora_list is [(path, weight), ...]."""
         from pathlib import Path
         if self._active_loras:
             self.unload_loras()
@@ -477,20 +437,7 @@ class ImageGenerator:
         keep_encoders_offloaded: bool = False,
         batch_size: int = 1,
     ):
-        """Generate image(s) from text prompts.
-
-        Returns a single PIL Image when batch_size == 1,
-        or a list of PIL Images when batch_size > 1.
-
-        Args:
-            offload_encoders: If True, move text encoders to CPU after
-                computing embeddings to free VRAM for the UNet diffusion pass.
-                Useful when LoRAs or hires fix push VRAM usage to the limit.
-            keep_encoders_offloaded: If True (and offload_encoders is True),
-                leave text encoders on CPU after generation instead of
-                restoring them.  Used when a hires img2img pass follows
-                immediately and will offload them again anyway.
-        """
+        """Generate image(s) from text prompts. Returns a single PIL Image, or a list when batch_size > 1."""
         self._interrupt = False
         self._num_steps = steps
         self.set_scheduler(scheduler_name)
@@ -501,13 +448,9 @@ class ImageGenerator:
         pos_embeds, pos_pooled = self._build_embeddings(parsed_pos)
         neg_embeds, neg_pooled = self._build_embeddings(parsed_neg if parsed_neg else "")
 
-        # Cache embeddings so the hires img2img pass can reuse them
         self._cached_embeds = (pos_embeds, pos_pooled, neg_embeds, neg_pooled)
 
-        # Offload text encoders to CPU — embeddings are already computed so
-        # the encoders aren't needed during the diffusion loop.
-        # Also patch _execution_device so diffusers doesn't infer CPU from
-        # the offloaded text encoders (same fix as img2img).
+        # Embeddings are already computed, so encoders can move to CPU to free VRAM for the UNet; _execution_device is patched so diffusers doesn't infer CPU from them
         if offload_encoders and config.DEVICE == "cuda":
             self.pipe.text_encoder.to("cpu")
             if hasattr(self.pipe, "text_encoder_2") and self.pipe.text_encoder_2 is not None:
@@ -543,7 +486,6 @@ class ImageGenerator:
 
         images = self.pipe(**kwargs).images
 
-        # Restore text encoders and execution device property
         if offload_encoders and config.DEVICE == "cuda":
             type(self.pipe)._execution_device = property(_orig_exec)
             if not keep_encoders_offloaded:
@@ -566,23 +508,13 @@ class ImageGenerator:
         offload_encoders: bool = False,
         use_cached_embeds: bool = False,
     ):
-        """Generate a new image from a source image + text prompts. Returns a PIL Image.
-
-        Args:
-            offload_encoders: If True, move text encoders to CPU before the
-                diffusion pass and restore them after.  Frees VRAM for the UNet
-                when processing large images (used by hires fix).
-            use_cached_embeds: If True, reuse embeddings cached by a prior
-                generate() call instead of re-encoding the prompts.  Skips
-                the prompt parse and text encoder forward pass entirely.
-        """
+        """Generate a new image from a source image + text prompts. Returns a PIL Image."""
         self._interrupt = False
         self._num_steps = steps
         self.set_scheduler(scheduler_name)
 
         source_image = source_image.convert("RGB")
 
-        # Reuse cached embeddings from generate() when available
         if use_cached_embeds and self._cached_embeds is not None:
             pos_embeds, pos_pooled, neg_embeds, neg_pooled = self._cached_embeds
         else:
@@ -591,15 +523,7 @@ class ImageGenerator:
             pos_embeds, pos_pooled = self._build_embeddings(parsed_pos)
             neg_embeds, neg_pooled = self._build_embeddings(parsed_neg if parsed_neg else "")
 
-        # Offload text encoders to free VRAM for the UNet at high resolution.
-        # Embeddings are already computed above so the encoders aren't needed.
-        # We must also patch _execution_device on the img2img pipe because
-        # diffusers infers the device from the first nn.Module component — if
-        # that happens to be a text encoder now on CPU, the whole pipeline
-        # would incorrectly run on CPU and hit a device mismatch.
-        #
-        # Check if encoders are already on CPU (kept offloaded by generate())
-        # to avoid a redundant move.
+        # diffusers infers pipeline device from the first nn.Module component, so _execution_device must be patched whenever encoders sit on CPU to avoid a device mismatch
         encoders_already_offloaded = (
             config.DEVICE == "cuda"
             and next(self.pipe.text_encoder.parameters()).device.type == "cpu"
@@ -611,8 +535,6 @@ class ImageGenerator:
                 self.pipe.text_encoder_2.to("cpu")
             self.flush_vram()
 
-        # Patch _execution_device so diffusers doesn't infer CPU from
-        # the offloaded text encoders.
         needs_device_patch = offload_encoders or encoders_already_offloaded
         if needs_device_patch and config.DEVICE == "cuda":
             _orig_exec = type(self.img2img_pipe)._execution_device.fget
@@ -641,7 +563,6 @@ class ImageGenerator:
 
         image = self.img2img_pipe(**kwargs).images[0]
 
-        # Restore text encoders and execution device property
         if needs_device_patch and config.DEVICE == "cuda":
             type(self.img2img_pipe)._execution_device = property(_orig_exec)
             self.pipe.text_encoder.to(config.DEVICE)
@@ -705,7 +626,6 @@ class ImageGenerator:
         lora_dir.mkdir(parents=True, exist_ok=True)
         loras = []
         for f in lora_dir.iterdir():
-            if f.suffix == ".safetensors":
-                if self._check_lora_compatible(str(f)):
-                    loras.append(f.name)
+            if f.suffix == ".safetensors" and self._check_lora_compatible(str(f)):
+                loras.append(f.name)
         return sorted(loras)

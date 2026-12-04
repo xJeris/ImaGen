@@ -1,7 +1,4 @@
-# ============================================================
-# preview_files.py
-# Backend logic for the Preview Files tab
-# ============================================================
+# Backend logic for the Preview Files tab.
 
 from datetime import datetime
 from pathlib import Path
@@ -17,18 +14,13 @@ def _human_size(size_bytes):
 
 
 def generate_video_thumbnail(video_path, thumbs_dir):
-    """Extract first frame of MP4 as a thumbnail PNG.
-
-    Caches in thumbs_dir so repeated refreshes are fast.
-    Returns Path to thumbnail, or None on failure.
-    """
+    """Extract first frame of MP4 as a thumbnail PNG, cached in thumbs_dir. Returns Path or None on failure."""
     video_path = Path(video_path)
     thumbs_dir = Path(thumbs_dir)
     thumbs_dir.mkdir(parents=True, exist_ok=True)
 
     thumb_path = thumbs_dir / f"{video_path.stem}_thumb.png"
 
-    # Use cached thumbnail if it exists and is newer than the video
     if thumb_path.exists():
         if thumb_path.stat().st_mtime >= video_path.stat().st_mtime:
             return thumb_path
@@ -48,24 +40,11 @@ def generate_video_thumbnail(video_path, thumbs_dir):
 
 
 def list_output_files(output_dir, filter_type="All", sort_order="Newest First"):
-    """Scan output_dir and return gallery data + status string.
-
-    Args:
-        output_dir: Path to the outputs directory
-        filter_type: "All", "Images", or "Videos"
-        sort_order: "Newest First", "Oldest First", or "Name A-Z"
-
-    Returns:
-        (gallery_items, file_paths, status_string) where:
-        - gallery_items: list of (image_path, caption) tuples for gr.Gallery
-        - file_paths: list of absolute path strings (parallel to gallery_items)
-        - status_string: summary like "42 files (128 MB total)"
-    """
+    """Scan output_dir and return (gallery_items, file_paths, status_string); gallery_items are (path, caption) tuples, paths parallel in both lists."""
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     thumbs_dir = output_dir / ".thumbs"
 
-    # Collect files
     files = []
     for f in output_dir.iterdir():
         if not f.is_file():
@@ -78,7 +57,6 @@ def list_output_files(output_dir, filter_type="All", sort_order="Newest First"):
         if ext in (".png", ".mp4"):
             files.append(f)
 
-    # Sort
     if sort_order == "Newest First":
         files.sort(key=lambda f: f.stat().st_mtime, reverse=True)
     elif sort_order == "Oldest First":
@@ -86,7 +64,6 @@ def list_output_files(output_dir, filter_type="All", sort_order="Newest First"):
     elif sort_order == "Name A-Z":
         files.sort(key=lambda f: f.name.lower())
 
-    # Build gallery items
     gallery_items = []
     file_paths = []
     total_size = 0
@@ -98,27 +75,16 @@ def list_output_files(output_dir, filter_type="All", sort_order="Newest First"):
 
         if f.suffix.lower() == ".mp4":
             thumb = generate_video_thumbnail(f, thumbs_dir)
-            if thumb:
-                gallery_items.append((str(thumb), caption))
-            else:
-                # No thumbnail available — skip this file in gallery
-                # (or we could use a placeholder, but skipping is cleaner)
-                gallery_items.append((None, caption))
+            if thumb is None:
+                continue  # skip files whose video thumbnail extraction failed
+            gallery_items.append((str(thumb), caption))
         else:
             gallery_items.append((str(f), caption))
 
         file_paths.append(str(f))
 
-    # Filter out items with no thumbnail (failed video extraction)
-    filtered_gallery = []
-    filtered_paths = []
-    for item, path in zip(gallery_items, file_paths):
-        if item[0] is not None:
-            filtered_gallery.append(item)
-            filtered_paths.append(path)
-
     status = _build_status(len(files), total_size)
-    return filtered_gallery, filtered_paths, status
+    return gallery_items, file_paths, status
 
 
 def _build_status(count, total_bytes):
@@ -144,15 +110,7 @@ def get_file_info(file_path):
 
 
 def delete_files(file_paths, thumbs_dir=None):
-    """Delete files from disk, including cached thumbnails.
-
-    Args:
-        file_paths: list of file path strings to delete
-        thumbs_dir: Path to thumbnail cache dir (for cleanup)
-
-    Returns:
-        (deleted_count, failed_count) tuple
-    """
+    """Delete files from disk, including cached thumbnails. Returns (deleted_count, failed_count)."""
     deleted = 0
     failed = 0
 
@@ -163,7 +121,6 @@ def delete_files(file_paths, thumbs_dir=None):
                 f.unlink()
                 deleted += 1
 
-                # Also remove cached thumbnail if it exists
                 if thumbs_dir:
                     thumb = Path(thumbs_dir) / f"{f.stem}_thumb.png"
                     thumb.unlink(missing_ok=True)

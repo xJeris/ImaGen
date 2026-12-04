@@ -262,7 +262,46 @@ def download_model(download_url, dest_dir, filename, api_key=None, progress_call
     if progress_callback:
         progress_callback(f"Connecting to CivitAI...")
 
-    resp = requests.get(download_url, headers=headers, stream=True, timeout=30)
+    try:
+        resp = requests.get(download_url, headers=headers, stream=True, timeout=30)
+    except requests.exceptions.Timeout:
+        raise RuntimeError(
+            "Connection to CivitAI timed out after 30s. CivitAI may be slow/unreachable "
+            "right now, or a firewall/proxy is blocking the request. Try again shortly."
+        )
+    except requests.exceptions.ConnectionError as e:
+        raise RuntimeError(
+            f"Could not connect to CivitAI ({e.__class__.__name__}). Check your internet "
+            "connection; if this persists, CivitAI itself may be down."
+        )
+
+    if resp.status_code == 401:
+        raise RuntimeError(
+            "CivitAI rejected this download (401 Unauthorized). This usually means the "
+            "file is gated behind a logged-in account with mature-content browsing enabled "
+            "(Account Settings > Content on civitai.com), not a missing/invalid API key. "
+            "Log in and enable that setting on civitai.com, then retry."
+        )
+    if resp.status_code == 403:
+        raise RuntimeError(
+            "CivitAI rejected this download (403 Forbidden). The model may be restricted "
+            "by its creator (early access, paid, or download-disabled)."
+        )
+    if resp.status_code == 404:
+        raise RuntimeError(
+            "CivitAI returned 404 Not Found for this download URL. The model version may "
+            "have been removed or the URL is malformed."
+        )
+    if resp.status_code == 429:
+        raise RuntimeError(
+            "CivitAI rate-limited this request (429 Too Many Requests). Wait a bit before "
+            "retrying."
+        )
+    if resp.status_code >= 500:
+        raise RuntimeError(
+            f"CivitAI server error ({resp.status_code}). This is on CivitAI's end — retry "
+            "later."
+        )
     resp.raise_for_status()
 
     total = int(resp.headers.get("content-length", 0))

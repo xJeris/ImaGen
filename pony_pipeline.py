@@ -15,6 +15,7 @@ from diffusers import (
     UniPCMultistepScheduler,
 )
 from compel import Compel, ReturnedEmbeddingsType
+from compel.embeddings_provider import SplitLongTextMode
 
 import config
 from prompt_parser import parse_weighted_prompt
@@ -197,6 +198,20 @@ class PonyGenerator:
             text_encoder=[self.pipe.text_encoder, self.pipe.text_encoder_2],
             returned_embeddings_type=ReturnedEmbeddingsType.PENULTIMATE_HIDDEN_STATES_NON_NORMALIZED,
             requires_pooled=[False, True],
+            truncate_long_prompts=False,
+            split_long_text_mode=SplitLongTextMode.PHRASES,
+        )
+
+    def _pad_embeds_to_same_length(self, pos_embeds, neg_embeds):
+        # Compel's own pad helper reads conditioning_provider.empty_z, which is missing
+        # on EmbeddingsProviderMulti (SDXL dual-tokenizer) — build it ourselves instead.
+        provider = self.compel_proc.conditioning_provider
+        if hasattr(provider, "empty_z"):
+            empty_z = provider.empty_z
+        else:
+            empty_z = torch.cat([p.empty_z for p in provider.embedding_providers], dim=-1)
+        return self.compel_proc.pad_conditioning_tensors_to_same_length(
+            [pos_embeds, neg_embeds], precomputed_padding=empty_z
         )
 
     def set_scheduler(self, name: str):
@@ -212,7 +227,9 @@ class PonyGenerator:
     def flush_vram(self):
         gc.collect()
         if torch.cuda.is_available():
+            torch.cuda.synchronize()
             torch.cuda.empty_cache()
+            torch.cuda.ipc_collect()
 
     def interrupt(self):
         self._interrupt = True
@@ -312,6 +329,7 @@ class PonyGenerator:
 
         pos_embeds, pos_pooled = self._build_embeddings(parsed_pos)
         neg_embeds, neg_pooled = self._build_embeddings(parsed_neg if parsed_neg else "")
+        pos_embeds, neg_embeds = self._pad_embeds_to_same_length(pos_embeds, neg_embeds)
 
         self._cached_embeds = (pos_embeds, pos_pooled, neg_embeds, neg_pooled)
 
@@ -381,6 +399,7 @@ class PonyGenerator:
             parsed_neg = parse_weighted_prompt(negative_prompt) if negative_prompt else ""
             pos_embeds, pos_pooled = self._build_embeddings(parsed_pos)
             neg_embeds, neg_pooled = self._build_embeddings(parsed_neg if parsed_neg else "")
+            pos_embeds, neg_embeds = self._pad_embeds_to_same_length(pos_embeds, neg_embeds)
 
         encoders_already_offloaded = (
             config.DEVICE == "cuda"
@@ -451,6 +470,7 @@ class PonyGenerator:
 
         pos_embeds, pos_pooled = self._build_embeddings(parsed_pos)
         neg_embeds, neg_pooled = self._build_embeddings(parsed_neg if parsed_neg else "")
+        pos_embeds, neg_embeds = self._pad_embeds_to_same_length(pos_embeds, neg_embeds)
 
         generator = None
         if seed >= 0:

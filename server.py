@@ -47,7 +47,10 @@ PROMPTING_GUIDES = {
         "<b>Positive:</b> descriptive scene, lighting, style, "
         "<code>masterpiece, best quality, detailed</code><br>"
         "<b>Negative:</b> <code>worst quality, low quality, blurry, deformed, watermark, text</code><br>"
-        "<b>Settings:</b> CFG 5–9 · 20–40 steps"
+        "<b>Settings:</b> CFG 5–9 · 20–40 steps<br>"
+        "<b>Note:</b> Prompts beyond 77 tokens chunk automatically into extra 77-token "
+        "passes instead of truncating — each extra chunk costs a bit more VRAM/encode time, "
+        "and quality past 2–3 chunks is less well-tested than native-length prompts."
     ),
     "Pony": (
         "<b>Pony V6</b> — Tag-based prompts (Danbooru-style), NOT natural language sentences.<br><br>"
@@ -57,14 +60,20 @@ PROMPTING_GUIDES = {
         "<code>source_cartoon</code>, <code>source_filmmaker</code><br>"
         "<b>Negative:</b> <code>score_4, score_3, score_2, score_1, "
         "worst quality, low quality, blurry</code><br>"
-        "<b>Settings:</b> CFG 2–4 · 20–30 steps · Euler Ancestral"
+        "<b>Settings:</b> CFG 2–4 · 20–30 steps · Euler Ancestral<br>"
+        "<b>Note:</b> Prompts beyond 77 tokens chunk automatically into extra 77-token "
+        "passes instead of truncating — each extra chunk costs a bit more VRAM/encode time, "
+        "and quality past 2–3 chunks is less well-tested than native-length prompts."
     ),
     "Illustrious": (
         "<b>Illustrious</b> — Tag-based prompts (Danbooru tags), similar to Pony "
         "but without score tags.<br><br>"
         "<b>Positive:</b> <code>masterpiece, best quality, [subject tags], [scene tags]</code><br>"
         "<b>Negative:</b> <code>worst quality, low quality, blurry, bad anatomy</code><br>"
-        "<b>Settings:</b> CFG 4–7 · 25–35 steps · Euler Ancestral"
+        "<b>Settings:</b> CFG 4–7 · 25–35 steps · Euler Ancestral<br>"
+        "<b>Note:</b> Prompts beyond 77 tokens chunk automatically into extra 77-token "
+        "passes instead of truncating — each extra chunk costs a bit more VRAM/encode time, "
+        "and quality past 2–3 chunks is less well-tested than native-length prompts."
     ),
     "Flux": (
         "<b>Flux</b> — Natural language descriptions (full sentences work best).<br><br>"
@@ -614,12 +623,12 @@ async def api_token_count(body: dict):
                 else:
                     counts.append({"encoder": "T5", "count": _estimate_tokens(clean), "limit": 512, "estimated": True})
             else:
-                # SDXL / SD 1.5 / Pony / Illustrious — CLIP tokenizer
+                # SDXL / SD 1.5 / Pony / Illustrious — CLIP tokenizer, chunked beyond 77 tokens (Compel truncate_long_prompts=False)
                 clip_toks = gen.pipe.tokenizer(clean, return_tensors="pt")
                 clip_count = max(0, clip_toks.input_ids.shape[1] - 2)
-                counts.append({"encoder": "CLIP", "count": clip_count, "limit": 77})
+                counts.append({"encoder": "CLIP", "count": clip_count, "limit": 77, "chunked": True})
         else:
-            counts.append({"encoder": "CLIP", "count": _estimate_tokens(clean), "limit": 77, "estimated": True})
+            counts.append({"encoder": "CLIP", "count": _estimate_tokens(clean), "limit": 77, "estimated": True, "chunked": True})
 
     return {"counts": counts}
 

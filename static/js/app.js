@@ -3563,10 +3563,17 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const parts = counts.map(c => {
       const ratio = c.count / c.limit;
+      const prefix = c.estimated ? '~' : '';
+      if (c.chunked) {
+        // No hard ceiling: prompt chunks into additional 77-token passes instead of truncating.
+        const chunks = Math.max(1, Math.ceil(c.count / c.limit));
+        const color = chunks > 1 ? '#eab308' : 'var(--text-muted, #888)';
+        const chunkNote = chunks > 1 ? ` (${chunks}x77)` : '';
+        return `<span style="color:${color}">${prefix}${c.count}/${c.limit}${chunkNote}</span>`;
+      }
       let color = 'var(--text-muted, #888)';
       if (ratio > 1.0) color = '#ef4444';
       else if (ratio > 0.85) color = '#eab308';
-      const prefix = c.estimated ? '~' : '';
       return `<span style="color:${color}">${prefix}${c.count}/${c.limit}</span>`;
     });
 

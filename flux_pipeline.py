@@ -409,7 +409,9 @@ class FluxGenerator:
     def flush_vram(self):
         gc.collect()
         if torch.cuda.is_available():
+            torch.cuda.synchronize()
             torch.cuda.empty_cache()
+            torch.cuda.ipc_collect()
 
     def _decode_latents(self, latents, batch_size=1):
         """Decode latents to a list of PIL Images using the VAE (outside autocast)."""

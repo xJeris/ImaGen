@@ -22,6 +22,7 @@ A fully self-contained AI image and video generator that runs entirely on your l
 - **First-Last-Frame-to-Video** — Generate a video that transitions between a specified start and end frame using WAN FLF2V
 - **Image Animation** — Animate a still image using AnimateDiff + SparseCtrl (SD 1.5)
 - **Weighted Prompts** — Fine-tune emphasis with `[green curtains:1.5]` syntax
+- **Long Prompt Support** — SDXL / SD 1.5, Pony, and Illustrious automatically chunk prompts beyond 77 tokens into additional passes instead of truncating, so longer, richer descriptions still fully apply
 - **Dual LoRA Support** — Load up to two LoRA adapters simultaneously with independent weight controls; trigger words display automatically when available
 - **LoRA Training** — Train your own LoRA on custom images directly from the UI
 - **Hires Fix** — Two-pass generation: base render → AI upscale → img2img refinement for sharper detail
@@ -110,6 +111,10 @@ Emphasize or de-emphasize words with `[word:weight]` syntax:
 ```
 
 Weights above 1.0 increase emphasis, below 1.0 decrease it.
+
+#### Long Prompts
+
+On SDXL / SD 1.5, Pony, and Illustrious, prompts longer than 77 tokens are no longer truncated — they automatically chunk into additional 77-token passes, so the full prompt still influences the image. The token counter badge shows the chunk count (e.g. `194/77 (3x77)`) instead of turning red. Each extra chunk adds a little encode time and VRAM; quality beyond 2–3 chunks is less well-tested than shorter prompts. Flux and Krea 2 already support up to 512 tokens via their T5 encoder; WAN and CogVideoX have their own fixed T5 context limits (512 and 226 tokens respectively) that aren't chunkable the same way.
 
 ### Image to Image
 
@@ -399,6 +404,7 @@ The only network feature is the **Model Browser** (CivitAI search and download),
 |---------|----------|
 | CUDA not available / very slow | Reinstall PyTorch with CUDA: `pip install torch torchvision --index-url https://download.pytorch.org/whl/cu124` |
 | Out of memory (images) | Reduce resolution (768x768 or 512x512), reduce batch size, reduce steps, close other GPU apps |
+| VRAM stays high after a batch generation | Fixed — VRAM is now fully released after each batch. If it still happens, restart the server; please report it as a bug |
 | Out of memory (video) | Use the 1.3B Lite model; 14B uses 4-bit quantization + chunked VAE decode automatically |
 | CogVideoX black/red frames | This is handled automatically — the pipeline decodes in float32 to avoid fp16 precision loss |
 | Model not in dropdown | Ensure it's in the correct architecture subfolder under `models/`; click the dropdown to refresh |
